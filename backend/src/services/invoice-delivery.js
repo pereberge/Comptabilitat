@@ -1,8 +1,10 @@
 import {createInvoiceService} from './invoices.js';
 import {HttpError} from '../middleware/errors.js';
-import {invoiceFilename,invoiceHtml,validateEmailDraft,validateDeliveryOptions,emailDraftMessage} from './invoice-delivery-format.js';
+import {invoiceFilename,invoiceHtml,validateEmailDraft,validateDeliveryOptions} from './invoice-delivery-format.js';
 import {renderInvoicePdf} from './invoice-pdf-renderer.js';
-export function createInvoiceDeliveryService(pool,companyId,{render=renderInvoicePdf}={}){
+import {createInvoiceEmailHistory,invoiceEmailRequest} from './invoice-email-history.js';
+export function createInvoiceDeliveryService(pool,companyId,{render=renderInvoicePdf,actor='local'}={}){
+ const history=createInvoiceEmailHistory(pool,companyId,actor);
  async function load(invoiceId){return createInvoiceService(pool,companyId).get(invoiceId);}
  async function html(invoice){
   let logo='';if(invoice.direction==='issued'){const [[row]]=await pool.execute('SELECT mime_type,content FROM company_logos WHERE company_id=?',[companyId]);if(row)logo='data:'+row.mime_type+';base64,'+row.content.toString('base64');}
@@ -20,6 +22,7 @@ export function createInvoiceDeliveryService(pool,companyId,{render=renderInvoic
  return {
   print:async invoiceId=>html(await load(invoiceId)),
   pdf:async(invoiceId,options={})=>pdf(await load(invoiceId),options),
-  async draft(invoiceId,body){const data=validateEmailDraft(body),attachment=await pdf(await load(invoiceId),{source:data.source,document_id:data.document_id});return {file:emailDraftMessage(data,attachment.file,attachment.filename),filename:invoiceFilename(attachment.invoice,'eml')};},
+  history:invoiceId=>history.list(invoiceId),
+  async draft(invoiceId,body){if(!body||typeof body!=='object'||Array.isArray(body))throw new HttpError(400,'INVOICE_EMAIL_INVALID');const request=invoiceEmailRequest(invoiceId,body),data=validateEmailDraft(request.fields);return history.prepare(invoiceId,request,async()=>({...await pdf(await load(invoiceId),{source:data.source,document_id:data.document_id}),data}));},
  };
 }

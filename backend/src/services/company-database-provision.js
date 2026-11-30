@@ -1,10 +1,15 @@
 import {createHash} from 'node:crypto';
 import {databaseName,quoteDatabase} from '../db/company-databases.js';
 import {id} from './validation.js';
+import {normalizeCompanyTaxId} from '../../../shared/company-tax-id.js';
 
-export const centralTables=new Set(['app_users','app_sessions','app_user_companies','company_databases','integration_company_links','general_banks']);
+export const centralTables=new Set(['app_users','app_sessions','app_user_companies','company_databases','integration_company_links','general_banks','general_payment_methods','general_payment_terms','general_postal_codes']);
 const quote=value=>'`'+String(value).replace(/`/g,'``')+'`';
-export const companyDatabaseName=(source,companyId)=>databaseName(source+'_company_'+id(companyId));
+export function companyDatabaseName(source,taxId){
+ const nif=normalizeCompanyTaxId(taxId);
+ if(!nif||typeof taxId!=='string'||!/^[A-Z0-9\s./-]+$/i.test(taxId))throw new Error('INVALID_COMPANY_DATABASE_TAX_ID');
+ return databaseName(databaseName(source)+'_'+nif);
+}
 export function companyCopyFilter(table,columns,companyId){
  if(table==='schema_migrations')return {sql:'',params:[]};
  if(table==='companies')return {sql:' WHERE id=?',params:[id(companyId)]};
@@ -14,19 +19,22 @@ export function companyCopyFilter(table,columns,companyId){
 
 // The source remains untouched. Use only while application writes are stopped,
 // or for a newly reserved company which has no registered route yet.
-export async function provisionCompanyDatabase(pool,source,companyId){
- companyId=id(companyId);const target=companyDatabaseName(source,companyId),db=await pool.getConnection();
- const src=quoteDatabase(source),dst=quoteDatabase(target),lock='company-split:'+source+':'+companyId;
+export async function provisionCompanyDatabase(pool,source,companyId,{resumeEmpty=false}={}){
+ companyId=id(companyId);const db=await pool.getConnection();
+ const src=quoteDatabase(source),lock='company-split:'+source;
  let locked=false,transaction=false;
  try{
   const [[got]]=await db.execute('SELECT GET_LOCK(?,10) AS acquired',[lock]);
   if(Number(got.acquired)!==1)throw new Error('COMPANY_DATABASE_BUSY');locked=true;
-  const [[company]]=await db.execute('SELECT id FROM '+src+'.companies WHERE id=?',[companyId]);
+  const [[company]]=await db.execute('SELECT c.id,d.tax_id FROM '+src+'.companies c LEFT JOIN '+src+'.company_details d ON d.company_id=c.id WHERE c.id=?',[companyId]);
   if(!company)throw new Error('COMPANY_NOT_FOUND');
+  const target=companyDatabaseName(source,company.tax_id),dst=quoteDatabase(target);
+  const [identities]=await db.query('SELECT company_id,tax_id FROM '+src+'.company_details');
+  if(identities.some(row=>Number(row.company_id)!==companyId&&normalizeCompanyTaxId(row.tax_id)===normalizeCompanyTaxId(company.tax_id)))throw new Error('COMPANY_TAX_ID_DUPLICATE');
   const [registered]=await db.execute('SELECT company_id FROM '+src+'.company_databases WHERE company_id=?',[companyId]);
   if(registered.length)throw new Error('COMPANY_DATABASE_ALREADY_REGISTERED');
   const [exists]=await db.execute('SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME=?',[target]);
-  if(exists.length)throw new Error('TARGET_DATABASE_ALREADY_EXISTS');
+  if(exists.length&&!resumeEmpty)throw new Error('TARGET_DATABASE_ALREADY_EXISTS');
   const [tables]=await db.execute('SELECT TABLE_NAME,ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_TYPE=\'BASE TABLE\' ORDER BY TABLE_NAME',[source]);
   const plan=[];
   for(const row of tables){
@@ -41,14 +49,25 @@ export async function provisionCompanyDatabase(pool,source,companyId){
   }
   const [[collation]]=await db.execute('SELECT DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME=?',[source]);
   if(! /^utf8mb4_[a-z0-9_]+$/.test(collation.DEFAULT_COLLATION_NAME))throw new Error('UNSUPPORTED_SOURCE_CHARSET');
-  await db.query('CREATE DATABASE '+dst+' CHARACTER SET utf8mb4 COLLATE '+collation.DEFAULT_COLLATION_NAME);
+  const resume=exists.length>0;
+  if(resume){
+   const [existingTables]=await db.execute("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_TYPE='BASE TABLE'",[target]);
+   if(existingTables.length!==plan.length||existingTables.some(row=>!plan.some(table=>table.name===row.TABLE_NAME)))throw new Error('RESUME_TABLE_SET_MISMATCH');
+   const [existingTriggers]=await db.execute('SELECT TRIGGER_NAME FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=?',[target]);
+   if(existingTriggers.length)throw new Error('RESUME_TARGET_HAS_TRIGGERS');
+   for(const table of plan){const [[count]]=await db.query('SELECT COUNT(*) AS n FROM '+dst+'.'+quote(table.name));if(Number(count.n)!==0)throw new Error('RESUME_TARGET_NOT_EMPTY');}
+  }else await db.query('CREATE DATABASE '+dst+' CHARACTER SET utf8mb4 COLLATE '+collation.DEFAULT_COLLATION_NAME);
   await db.query('SET FOREIGN_KEY_CHECKS=0');
   for(const table of plan){
    const [[definition]]=await db.query('SHOW CREATE TABLE '+src+'.'+quote(table.name));
    let ddl=definition['Create Table'].replace(/^CREATE TABLE `[^`]+`/,'CREATE TABLE '+dst+'.'+quote(table.name));
    // Document permissions reference the central identity, not a copied password.
    for(const name of centralTables)ddl=ddl.replaceAll('REFERENCES '+quote(name)+' (','REFERENCES '+src+'.'+quote(name)+' (');
-   await db.query(ddl);
+   if(resume){
+    const [[existing]]=await db.query('SHOW CREATE TABLE '+dst+'.'+quote(table.name));
+    const canonical=value=>value.replace(/^CREATE TABLE (?:`[^`]+`\.)?`[^`]+`/,'CREATE TABLE').replace(/ AUTO_INCREMENT=\d+/g,'').replace(/\r\n/g,'\n');
+    if(canonical(ddl)!==canonical(existing['Create Table']))throw new Error('RESUME_TABLE_DEFINITION_MISMATCH: '+table.name);
+   }else await db.query(ddl);
   }
   await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
   await db.query('START TRANSACTION WITH CONSISTENT SNAPSHOT');transaction=true;
@@ -61,9 +80,10 @@ export async function provisionCompanyDatabase(pool,source,companyId){
    if(String(count.n)!==String(copied.n))throw new Error('COMPANY_COPY_COUNT_MISMATCH: '+table.name);
    const hashes=[createHash('sha256'),createHash('sha256')];
    const hashRow=(hash,row)=>{for(const column of table.columns){const value=row[column];hash.update(column+'\0');if(Buffer.isBuffer(value))hash.update('buffer:'+value.length+':').update(value);else hash.update(JSON.stringify(value));hash.update('\0');}};
-   for(let offset=0;offset<Number(count.n);offset++){
-    const [original]=await db.execute('SELECT '+columns+' FROM '+from+table.filter.sql+' ORDER BY '+table.order+' LIMIT 1 OFFSET '+offset,table.filter.params);
-    const [copy]=await db.query('SELECT '+columns+' FROM '+to+' ORDER BY '+table.order+' LIMIT 1 OFFSET '+offset);
+   for(let offset=0;offset<Number(count.n);offset+=100){
+    // Read in primary-key order without sorting large PDF/blob values in memory.
+    const [original]=await db.execute('SELECT '+columns+' FROM '+from+' FORCE INDEX (PRIMARY)'+table.filter.sql+' ORDER BY '+table.order+' LIMIT 100 OFFSET '+offset,table.filter.params);
+    const [copy]=await db.query('SELECT '+columns+' FROM '+to+' FORCE INDEX (PRIMARY) ORDER BY '+table.order+' LIMIT 100 OFFSET '+offset);
     for(const [index,rows]of [original,copy].entries())for(const row of rows)hashRow(hashes[index],row);
    }
    const [before,after]=hashes.map(hash=>hash.digest('hex'));

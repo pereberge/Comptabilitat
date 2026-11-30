@@ -1,0 +1,6 @@
+import {api} from './accounting.js';
+import {deliveryResponse,downloadDeliveryFile,invoiceDeliveryError} from './invoice-delivery.js';
+export const tradeDocumentMetadata=(kind,id)=>api('/document-delivery/'+kind+'/'+id,{timeoutMs:60000});
+export async function downloadTradeDocumentPdf(document){const file=await deliveryResponse('/document-delivery/'+document.kind+'/'+document.id+'/pdf?'+new URLSearchParams({version:document.version,fingerprint:document.fingerprint}));return downloadDeliveryFile(file.body,file.filename||'document.pdf');}
+export async function downloadTradeDocumentEmail(document,fields){const file=await deliveryResponse('/document-delivery/'+document.kind+'/'+document.id+'/email-draft',{method:'POST',body:{...fields,version:document.version,fingerprint:document.fingerprint}});return downloadDeliveryFile(file.body,file.filename||'document.eml');}
+export const tradeDocumentDeliveryError=cause=>({TRADE_DOCUMENT_NOT_FOUND:'No s’ha trobat aquest document en aquesta empresa.',TRADE_DOCUMENT_CHANGED:'El document o les dades fiscals han canviat. Actualitza el llistat i torna a preparar el correu o PDF.',TRADE_DOCUMENT_EMAIL_NOT_READY:'Confirma el document abans de preparar-ne el correu. Els esborranys i cancel·lats es poden descarregar en PDF.'})[cause?.code]||invoiceDeliveryError(cause);

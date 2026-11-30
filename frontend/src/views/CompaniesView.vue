@@ -68,7 +68,7 @@ async function open(item) {
     const details = item ? await api('/companies/' + item.id) : null;
     form.value = {
       ...emptyCompanyProfile(), country: details ? details.country : 'España', ...details,
-      id: details?.id, name: details?.name || '', business_format: details?.business_format||'general', logo: undefined, preview: details?.logo_url || '',
+      id: details?.id, name: details?.name || '', business_format: details?.business_format||'general', delivery_notes_enabled:!!details?.delivery_notes_enabled,sales_tickets_enabled:!!details?.sales_tickets_enabled, logo: undefined, preview: details?.logo_url || '',
       exercise: { name: year, start_date: year + '-01-01', end_date: year + '-12-31' },
     };
   } catch (cause) { pageError.value = es.errors[cause.code] || es.unavailable; }
@@ -126,7 +126,7 @@ async function save() {
   formError.value = '';
   try {
     const existingId = form.value.id;
-    const body = { name: form.value.name, business_format: form.value.business_format, ...Object.fromEntries(companyProfileKeys.map(key => [key, form.value[key]])) };
+    const body = { name: form.value.name, business_format: form.value.business_format,delivery_notes_enabled:form.value.delivery_notes_enabled,sales_tickets_enabled:form.value.sales_tickets_enabled, ...Object.fromEntries(companyProfileKeys.map(key => [key, form.value[key]])) };
     if (form.value.logo !== undefined) body.logo = form.value.logo;
     if (!existingId) body.exercise = form.value.exercise;
     const saved = await api(existingId ? '/companies/' + existingId : '/companies', {
@@ -139,7 +139,7 @@ async function save() {
     formError.value = t.errors[cause.code] || es.errors[cause.code] || es.unavailable;
     if (['INVALID_IBAN', 'INVALID_BIC', 'INVALID_PAYMENT_METHOD'].includes(cause.code)) activeTab.value = 'collections';
     else if (['INVALID_COMPANY_EMAIL', 'INVALID_COMPANY_WEBSITE'].includes(cause.code)) activeTab.value = 'contact';
-    else if (['INVALID_TAX_ID', 'INVALID_COMPANY_NAME'].includes(cause.code)) activeTab.value = 'fiscal';
+    else if (['INVALID_TAX_ID', 'COMPANY_TAX_ID_DUPLICATE', 'COMPANY_DATABASE_TAX_ID_IMMUTABLE', 'COMPANY_TAX_ID_REQUIRED', 'INVALID_COMPANY_NAME'].includes(cause.code)) activeTab.value = 'fiscal';
   } finally { busy.value = false; }
 }
 </script>
@@ -181,12 +181,14 @@ async function save() {
           <p class="muted company-section-help">{{ t[tab.id + 'Help'] }}</p>
           <label v-if="tab.id === 'fiscal'">{{ t.name }}<input v-model="form.name" name="company_name" maxlength="160" autocomplete="organization" required autofocus></label>
           <label v-if="tab.id === 'fiscal'">{{ t.businessFormat }}<select v-model="form.business_format" name="business_format" :aria-label="t.businessFormat"><option v-for="format in companyFormats" :key="format" :value="format">{{ t.formats[format] }}</option></select><span class="muted company-field-help">{{ t.businessFormatHelp }}</span></label>
+          <label v-if="tab.id==='fiscal'">Albarans de compra i venda<input v-model="form.delivery_notes_enabled" name="delivery_notes_enabled" type="checkbox" @change="!form.delivery_notes_enabled&&(form.sales_tickets_enabled=false)"></label>
+          <label v-if="tab.id==='fiscal'">Tiquets de venda<input v-model="form.sales_tickets_enabled" name="sales_tickets_enabled" type="checkbox" :disabled="!form.delivery_notes_enabled"><small>Activa els albarans per convertir-hi els tiquets. Els documents existents es conserven quan es desactiva el circuit.</small></label>
           <label v-if="tab.id === 'fiscal'">{{ t.payrollAgreement }}<select v-model="form.payroll_agreement" name="payroll_agreement" :aria-label="t.payrollAgreement"><option value="">{{ t.noPayrollAgreement }}</option><option v-for="agreement in payrollAgreements" :key="agreement.code" :value="agreement.code">{{ agreement.label }} · {{ agreement.code }}</option></select><span class="muted company-field-help">{{ t.payrollAgreementHelp }}</span><a v-if="payrollAgreementFor(form.payroll_agreement)" :href="payrollAgreementFor(form.payroll_agreement).source" target="_blank" rel="noopener noreferrer">Consultar convenio en el BOE</a></label>
           <div class="form-grid company-fields">
             <label v-for="field in tab.fields" :key="field.key" :class="{ 'company-field-wide': field.wide }">{{ t.fields[field.key] }}
               <select v-if="field.type === 'select'" v-model="form[field.key]" :name="field.key"><option value="">{{ t.paymentMethods[''] }}</option><option v-for="method in paymentMethods" :key="method" :value="method">{{ t.paymentMethods[method] }}</option></select>
               <textarea v-else-if="field.type === 'textarea'" v-model="form[field.key]" :name="field.key" :maxlength="companyTextFields[field.key]" rows="3"></textarea>
-              <input v-else v-model="form[field.key]" :name="field.key" :type="field.type || 'text'" :maxlength="companyTextFields[field.key] + (field.code ? 16 : 0)" :autocomplete="field.autocomplete || 'off'" :placeholder="field.placeholder" :spellcheck="field.code ? false : undefined" :class="{ 'company-code-field': field.code }" :aria-describedby="field.key === 'iban' ? 'iban-help' : undefined">
+              <input v-else v-model="form[field.key]" :name="field.key" :type="field.type || 'text'" :maxlength="companyTextFields[field.key] + (field.code ? 16 : 0)" :autocomplete="field.autocomplete || 'off'" :required="field.key === 'tax_id'" :placeholder="field.placeholder" :spellcheck="field.code ? false : undefined" :class="{ 'company-code-field': field.code }" :aria-describedby="field.key === 'iban' ? 'iban-help' : undefined">
               <span v-if="field.key === 'iban'" id="iban-help" class="muted company-field-help">{{ t.ibanHelp }}</span>
             </label>
           </div>

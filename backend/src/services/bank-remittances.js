@@ -11,7 +11,7 @@ import {buildSepaXml} from './sepa-xml.js';
 const json=value=>typeof value==='string'?JSON.parse(value):value;
 const conflict=code=>{throw new HttpError(409,code);};
 const eea=new Set('AT BE BG HR CY CZ DK EE FI FR DE GR HU IS IE IT LV LI LT LU MT NL NO PL PT RO SK SI ES'.split(' '));
-const countries={ESPANA:'ES',SPAIN:'ES',FRANCIA:'FR',FRANCE:'FR',PORTUGAL:'PT',ANDORRA:'AD',ALEMANIA:'DE',GERMANY:'DE',ITALIA:'IT',ITALY:'IT'};
+const countries={ESPANYA:'ES',ESPANA:'ES',SPAIN:'ES',FRANCIA:'FR',FRANCE:'FR',PORTUGAL:'PT',ANDORRA:'AD',ALEMANIA:'DE',GERMANY:'DE',ITALIA:'IT',ITALY:'IT'};
 const country=value=>{const key=sepaText(value).toUpperCase();return /^[A-Z]{2}$/.test(key)?key:countries[key]||'';};
 function input(body){
  if(!body||!['issued','received'].includes(body.direction))fail('INVALID_REMITTANCE');

@@ -12,7 +12,7 @@ import {readBackup} from '../src/services/backup-format.js';
 const error=code=>cause=>cause.code===code;
 test('MySQL direct reconciliation: current list, atomic journal posting, criteria, retries and replacement',{skip:process.env.TEST_MYSQL!=='1'},async t=>{
  const pool=mysql.createPool(config.database),ids=[],companies=createCompanyService(pool);
- const create=async name=>{const company=await companies.createCompany({name,exercise:{name:'2026',start_date:'2026-01-01',end_date:'2026-12-31'}});ids.push(company.id);const [[year]]=await pool.execute('SELECT id FROM accounting_exercises WHERE company_id=?',[company.id]);return {...company,year:year.id};};
+ const create=async name=>{const company=await companies.createCompany({name,tax_id:ids.length?'B12345682':'B12345674',exercise:{name:'2026',start_date:'2026-01-01',end_date:'2026-12-31'}});ids.push(company.id);const [[year]]=await pool.execute('SELECT id FROM accounting_exercises WHERE company_id=?',[company.id]);return {...company,year:year.id};};
  const count=async(table,companyId)=>(await pool.execute('SELECT COUNT(*) AS n FROM '+table+' WHERE company_id=?',[companyId]))[0][0].n;
  try{
   const company=await create('Direct bank '+randomUUID()),foreign=await create('Foreign direct '+randomUUID()),accounting=createAccountingService(pool,company.id),imports=createBankImportService(pool,company.id),service=createBankReconciliationService(pool,company.id);
@@ -60,6 +60,26 @@ test('MySQL direct reconciliation: current list, atomic journal posting, criteri
    await assert.rejects(createBankImportService(failing,company.id).commit({token:future.preview.token}),/Injected replacement failure/);assert.equal(await count('bank_reconciliations',company.id),2);await service.get(report.id);
    const next=await imports.commit({token:future.preview.token});await imports.discard({token:future.preview.token});assert.notEqual(next.id,report.id);assert.equal(await count('bank_reconciliations',company.id),3);assert.equal(await count('journal_entries',company.id),3);assert.equal(await count('bank_reconciliation_rules',company.id),2);
    assert.equal((await service.get(report.id)).snapshot.workflow,'archived');assert.equal((await service.list({exercise_id:company.year})).filter(row=>row.workflow==='direct').length,1);
+  });
+  await t.test('deleting a posted bank entry atomically refreshes current and archived lists and allows posting again',async()=>{
+   const entry=await accounting.getEntry(report.snapshot.posted_movements[0].entry_id),confirmation={revision:entry.revision,confirm_number:String(entry.number)};
+   const before=await service.get(report.id),lists=await service.list({exercise_id:company.year}),currentId=lists.find(row=>row.workflow==='direct').id;
+   const currentBefore=await service.get(currentId),oldestBefore=await service.get(lists.at(-1).id);let updates=0;
+   const failing={execute:(...args)=>pool.execute(...args),async getConnection(){const db=await pool.getConnection();return {execute(sql,args){if(sql.startsWith('UPDATE bank_reconciliations SET snapshot=')&&++updates===2)throw new Error('Injected deletion refresh failure');return db.execute(sql,args);},beginTransaction:()=>db.beginTransaction(),commit:()=>db.commit(),rollback:()=>db.rollback(),release:()=>db.release()};}};
+   await assert.rejects(createAccountingService(failing,company.id).removeEntry(entry.id,confirmation),/Injected deletion refresh failure/);
+   assert.equal((await accounting.getEntry(entry.id)).lines.length,2);const unchanged=await service.get(report.id);assert.equal(unchanged.version,before.version);assert.deepEqual(unchanged.snapshot,before.snapshot);
+   const oldestAfter=await service.get(oldestBefore.id);assert.equal(oldestAfter.version,oldestBefore.version);assert.deepEqual(oldestAfter.snapshot,oldestBefore.snapshot);
+   await accounting.removeEntry(entry.id,confirmation);await assert.rejects(accounting.getEntry(entry.id),error('ENTRY_NOT_FOUND'));
+   for(const item of lists){
+    const updated=await service.get(item.id);assert.equal(updated.snapshot.workflow,item.workflow);
+    assert.ok(!updated.snapshot.posted_movements?.some(row=>row.entry_id===entry.id));assert.ok(!updated.snapshot.scope.matched_movements.some(row=>row.entry_id===entry.id));
+    assert.ok(updated.snapshot.scope.bank_pending.some(row=>row.id===2));assert.equal(updated.current.ledger_changed,false);
+   }
+   const archived=await service.get(report.id);assert.deepEqual(archived.snapshot.posted_movements,before.snapshot.posted_movements.filter(row=>row.entry_id!==entry.id));assert.deepEqual(archived.snapshot.work_anchor,before.snapshot.work_anchor);
+   const current=await service.get(currentId);assert.equal(current.version,currentBefore.version+1);assert.deepEqual(current.snapshot.bank_rows,currentBefore.snapshot.bank_rows);assert.ok(current.snapshot.work_start_date<='2026-01-12');
+   await assert.rejects(service.postMovement(currentId,{...body(),version:currentBefore.version}),error('RECONCILIATION_CHANGED'));
+   const reposted=await service.postMovement(currentId,{...body(),version:current.version});assert.ok(reposted.entry_id);assert.equal(reposted.replayed,false);
+   const refreshed=await service.get(currentId);assert.equal(refreshed.snapshot.posted_movements.filter(row=>row.movement_id===2).length,1);assert.equal(await count('journal_entries',company.id),3);
   });
  }finally{
   for(const companyId of ids){for(const table of ['bank_reconciliation_rules','bank_reconciliations','bank_connections','journal_lines','journal_entries','company_details','accounting_exercises'])await pool.execute('DELETE FROM '+table+' WHERE company_id=?',[companyId]);const [accounts]=await pool.execute('SELECT id FROM accounts WHERE company_id=? ORDER BY LENGTH(code) DESC',[companyId]);for(const row of accounts)await pool.execute('DELETE FROM accounts WHERE company_id=? AND id=?',[companyId,row.id]);await pool.execute('DELETE FROM companies WHERE id=?',[companyId]);}

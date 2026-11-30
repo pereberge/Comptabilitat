@@ -33,7 +33,8 @@ export function buildCompanyEvolution(companies,exercises,balances,asOf){
    // Root A of the abbreviated PGC balance is net equity; roots B and C are liabilities.
    const equity=sheet.sections.find(node=>node.id==='equity_liabilities-19');
    if(!equity)throw new Error('NET_EQUITY_HEADING_NOT_FOUND');
-   return {...meta,net_equity:equity.amount,profit:decimal(rows.reduce((sum,row)=>sum+amount(row.generated_result),0n)),needs_review:!sheet.checks.valid};
+   return {...meta,net_equity:equity.amount,profit:decimal(rows.reduce((sum,row)=>sum+amount(row.generated_result),0n)),needs_review:!sheet.checks.valid,
+    ...(!sheet.checks.valid?{balance_review:{totals:sheet.totals,checks:sheet.checks,diagnostic:sheet.diagnostic}}:{})};
   })}))};
 }
 

@@ -58,6 +58,20 @@ test('PDF table adapter: descending Catalan dates, wrapped concepts, metadata IB
  assert.equal(result.initial_balance,'100.00');assert.equal(result.final_balance,'1090.00');
  assert.equal(result.rows[1].concept,'TRANSF AL SEU FAVOR SOCIETAT COOP CATALANA');assert.equal(result.bank.name,'CaixaBank');
 });
+test('PDF centered concept heading preserves left-aligned wrapped concepts and value dates',()=>{
+ const item=(text,x,y,width=20)=>({text,x,y,width});
+ const result=parseBankPages([{page:1,items:[item('Cajamar '+iban,179,736),
+  item('Fecha',65,714,29),item('F. valor',126,714,36),item('Concepto',261,714,46),item('Importe',420,714,37),item('Saldo',502,714,27),
+  item('17/10/2026',57,688,45),item('15-10',133,688,23),item('INTERESES',172,692),item('REFERENCIA 123',172,683),item('10,00',452,688,23),item('110,00',523,688,30),
+  item('17/10/2026',57,662,45),item('15-10',133,662,23),item('RETENCION',172,662),item('-1,90',452,662,23),item('108,10',523,662,30),
+ ]}]);
+ assert.equal(result.rows.length,2);
+ assert.equal(result.rows[0].concept,'INTERESES REFERENCIA 123');
+ assert.equal(result.rows[1].concept,'RETENCION');
+ assert.equal(result.rows[0].value_date,'2026-10-15');
+ assert.equal(result.initial_balance,'100.00');assert.equal(result.final_balance,'108.10');
+});
+
 test('balance validation does not sort equal-date transactions into an invented order',()=>{
  const rows=[{date:'2026-01-02',amount:'1.00',balance:'13.00'},{date:'2026-01-01',amount:'1.00',balance:'11.00'},{date:'2026-01-01',amount:'1.00',balance:'12.00'}];
  assert.throws(()=>validateBankRows(rows),error('BALANCE_MISMATCH'));

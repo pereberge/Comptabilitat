@@ -28,8 +28,14 @@ export const router = createRouter({
 router.addRoute({path:'/granjas',name:'farms',component:()=>import('../views/FarmManagementView.vue')});
 router.addRoute({path:'/tablas-generales',name:'generalTables',component:GeneralTablesView});
 router.addRoute({path:'/tablas-generales/bancos',name:'generalBanks',component:GeneralBanksView});
+router.addRoute({path:'/tablas-generales/:kind(payment-methods|payment-terms|postal-codes)',name:'generalCatalog',component:()=>import('../views/GeneralCatalogView.vue'),props:true});
 router.addRoute({path:'/empresas/bancos',name:'companyBanks',component:()=>import('../views/CompanyBanksView.vue')});
-router.addRoute({path:'/compras',name:'purchases',component:()=>import('../views/PurchasesView.vue')});
+router.addRoute({path:'/pressupostos',name:'salesQuotes',component:()=>import('../views/SalesQuotesView.vue')});
+router.addRoute({path:'/llistats',name:'lists',component:()=>import('../views/ListsView.vue')});
+router.addRoute({path:'/articles',name:'articles',component:()=>import('../views/ArticlesView.vue')});
+router.addRoute({path:'/compras',beforeEnter:to=>to.query.tab==='catalog'?{path:'/articles'}:true,name:'purchases',component:()=>import('../views/PurchasesView.vue')});
+router.addRoute({path:'/tiquets-venda',name:'salesTickets',component:()=>import('../views/SalesTicketsView.vue')});
+router.addRoute({path:'/albarans-venda',name:'salesDeliveryNotes',component:()=>import('../views/SalesDeliveryNotesView.vue')});
 router.addRoute({path:'/hacienda',name:'tax',component:()=>import('../views/TaxView.vue')});
 router.addRoute({path:'/hacienda/sociedades',name:'corporateTax',component:()=>import('../views/CorporateTaxView.vue')});
 router.addRoute({path:'/hacienda/pagos-fraccionados',name:'installmentTax',component:()=>import('../views/InstallmentTaxView.vue')});

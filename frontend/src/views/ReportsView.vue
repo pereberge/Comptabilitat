@@ -8,10 +8,11 @@ import { r } from '../locales/reports.js';
 import { reportMoney as money, reportDate as date, downloadCsv } from '../services/report-format.js';
 import SubaccountInput from '../components/SubaccountInput.vue';
 import EntryDetail from '../components/EntryDetail.vue';
+import {ledgerDefaultDates} from '../services/ledger-dates.js';
 const route=useRoute(),router=useRouter();
 const {company,exercises,selectedId,selectedExercise}=useContext();
 const ledger=computed(()=>route.name==='ledger');
-const filters=ref({}),accounts=ref([]),result=ref(null),loading=ref(false),error=ref(''),entryId=ref(null),expanded=ref(new Set());
+const filters=ref({}),accounts=ref([]),result=ref(null),loading=ref(false),error=ref(''),notice=ref(''),entryId=ref(null),expanded=ref(new Set());
 const columns=['opening','debit','credit','debtor','creditor'];
 const orderedExercises=computed(()=>[...exercises.value].sort((a,b)=>a.start_date.localeCompare(b.start_date)||a.id-b.id));
 const multiExercise=computed(()=>ledger.value&&filters.value.multi_exercise);
@@ -27,7 +28,8 @@ function updateRange(changed){
   const last=orderedExercises.value.findIndex(row=>String(row.id)===String(filters.value.exercise_to_id));
   if(first>last){if(changed==='from')filters.value.exercise_to_id=filters.value.exercise_from_id;else filters.value.exercise_from_id=filters.value.exercise_to_id;}
  }
- filters.value.from=dateBounds.value.from;filters.value.to=dateBounds.value.to;
+ const dates=ledgerDefaultDates(dateBounds.value);
+ filters.value.from=dates.from;filters.value.to=dates.to;
 }
 let generation=0;
 const exportReady=computed(()=>{
@@ -46,24 +48,38 @@ async function consult(){
  else await load();
 }
 async function load(){
- const ticket=++generation;result.value=null;error.value='';entryId.value=null;expanded.value=new Set();
+ const ticket=++generation;result.value=null;error.value='';notice.value='';entryId.value=null;expanded.value=new Set();
  if(!selectedExercise.value){loading.value=false;return;}
  loading.value=true;
  try{
-  if(ledger.value){const data=await api('/accounts?kind=subaccount');if(ticket!==generation)return;accounts.value=data;if(!filters.value.account_id)return;}
-  const data=await api('/accounting/'+(ledger.value?'ledger':'trial-balance')+'?'+new URLSearchParams(query()));
-  if(ticket===generation){result.value=data;if(ledger.value&&route.query.scroll==='last'){await nextTick();if(ticket===generation)document.querySelector('.ledger-exercise:last-of-type tbody tr:last-child')?.scrollIntoView({block:'end'});}}
+  if(ledger.value){
+   const [data,balances]=await Promise.all([api('/accounts?kind=subaccount'),api('/accounting/trial-balance?'+new URLSearchParams({exercise_id:selectedId.value,level:'subaccount',mode:'accumulated',show_empty:'true',exclude_closing:'true'}))]);
+   if(ticket!==generation)return;
+   const byId=new Map(balances.rows.map(row=>[String(row.id),row.closing]));
+   accounts.value=data.map(row=>({...row,reconciliation_balance:byId.get(String(row.id))??null}));
+   if(!filters.value.account_id)return;
+  }
+  const data=await api('/accounting/'+(ledger.value?'ledger':'trial-balance')+'?'+new URLSearchParams({...query(),...(ledger.value?{fallback_latest:'true'}:{})}));
+  if(ticket===generation){
+   if(ledger.value&&data.range_adjustment){
+    const adjustment=data.range_adjustment;
+    filters.value.from=data.from;filters.value.to=data.to;
+    notice.value='No había apuntes del '+date(adjustment.requested_from)+' al '+date(adjustment.requested_to)+'. Se ha ampliado el inicio hasta el último apunte anterior: '+date(adjustment.last_entry_date)+'.';
+   }
+   result.value=data;if(ledger.value&&(route.query.scroll==='last'||data.range_adjustment)){await nextTick();if(ticket===generation)[...document.querySelectorAll('.ledger-exercise tbody tr[data-entry-id]')].at(-1)?.scrollIntoView({block:'end'});}
+  }
  }catch(e){if(ticket===generation)error.value=['INVALID_REPORT_FILTER','INVALID_ACCOUNT_HIERARCHY','INVALID_ID','DATE_OUTSIDE_EXERCISE','EXERCISE_NOT_FOUND'].includes(e.code)?r.invalid:errorText(e);}
  finally{if(ticket===generation)loading.value=false;}
 }
 watch([()=>route.fullPath,selectedId],()=>{
- const period=selectedExercise.value;if(!period){result.value=null;loading.value=false;accounts.value=[];generation++;return;}
+ const period=selectedExercise.value;if(!period){result.value=null;notice.value='';loading.value=false;accounts.value=[];generation++;return;}
  const q=route.query;
  const valid=q.exercise_id===selectedId.value&&q.company_id===String(company.value.id);
- const multi=ledger.value&&(!valid||q.multi_exercise==='true'||q.multi_exercise===undefined&&!q.account_id);
- const first=valid&&q.exercise_from_id||String(orderedExercises.value[0]?.id||period.id),last=valid&&q.exercise_to_id||String(orderedExercises.value.at(-1)?.id||period.id);
+ const multi=ledger.value&&valid&&q.multi_exercise==='true';
+ const first=valid&&q.exercise_from_id||String(period.id),last=valid&&q.exercise_to_id||String(period.id);
  const start=multi?orderedExercises.value.find(row=>String(row.id)===first)?.start_date:period.start_date,end=multi?orderedExercises.value.find(row=>String(row.id)===last)?.end_date:period.end_date;
- filters.value={multi_exercise:multi,exercise_from_id:first,exercise_to_id:last,from:valid&&q.from||start,to:valid&&q.to||end,account_id:valid&&q.account_id||'',mode:valid&&q.mode||'accumulated',level:valid&&q.level||'subaccount',show_empty:valid&&q.show_empty==='true',exclude_annual:ledger.value&&valid&&q.exclude_annual==='true',exclude_closing:valid&&q.exclude_closing==='true'};
+ const defaults=ledger.value&&start&&end?ledgerDefaultDates({from:start,to:end}):{from:start,to:end};
+ filters.value={multi_exercise:multi,exercise_from_id:first,exercise_to_id:last,from:valid&&q.from||defaults.from,to:valid&&q.to||defaults.to,account_id:valid&&q.account_id||'',mode:valid&&q.mode||'accumulated',level:valid&&q.level||'subaccount',show_empty:valid&&q.show_empty==='true',exclude_annual:ledger.value&&valid&&q.exclude_annual==='true',exclude_closing:valid&&q.exclude_closing==='true'};
  load();
 },{immediate:true});
 watch(()=>filters.value.mode,mode=>{if(!ledger.value&&mode==='accumulated'&&selectedExercise.value)filters.value.from=selectedExercise.value.start_date;});
@@ -102,7 +118,7 @@ function exportCsv(){
  <p v-if="ledger&&filters.exclude_annual" class="muted">Se excluyen apertura, regularización y cierre para mostrar los movimientos de Pérdidas y Ganancias.</p>
  <p v-if="!selectedExercise" class="notice">{{ t.noExercise }}</p>
  <form v-else class="filters report-filters" @submit.prevent="consult">
-  <SubaccountInput v-if="ledger" :key="route.fullPath+selectedId" v-model="filters.account_id" :accounts="accounts" :label="t.subaccount" :disabled="loading" />
+  <SubaccountInput v-if="ledger" :key="route.fullPath+selectedId" v-model="filters.account_id" :accounts="accounts" :label="t.subaccount" :disabled="loading" show-balances />
   <label v-if="ledger" class="checkbox-label"><input v-model="filters.multi_exercise" type="checkbox" @change="updateRange">{{ r.multiExercise }}</label>
   <template v-if="multiExercise">
    <label>{{ r.exerciseFrom }}<select v-model="filters.exercise_from_id" :aria-label="r.exerciseFrom" required @change="updateRange('from')"><option v-for="exercise in orderedExercises" :key="exercise.id" :value="String(exercise.id)">{{ exercise.name }}</option></select></label>
@@ -116,7 +132,7 @@ function exportCsv(){
   <label class="checkbox-label"><input v-model="filters.exclude_closing" type="checkbox">{{ r.excludeClosing }}</label>
   <button class="button primary" :disabled="loading||(ledger&&!filters.account_id)">{{ r.consult }}</button>
  </form>
- <p v-if="error" role="alert" class="notice error-notice">{{ error }}</p><p v-if="loading" role="status">{{ t.loading }}</p>
+ <p v-if="error" role="alert" class="notice error-notice">{{ error }}</p><p v-if="notice" role="status" class="notice">{{ notice }}</p><p v-if="loading" role="status">{{ t.loading }}</p>
  <p v-if="ledger&&!result&&!loading&&!error" class="notice">{{ r.choose }}</p>
  <template v-if="result">
   <p class="muted report-caption">{{ result.company.name }} · {{ exerciseLabel }} · {{ date(result.from) }} — {{ date(result.to) }}</p>
@@ -127,7 +143,7 @@ function exportCsv(){
    <h3 v-if="result.multi_exercise">{{ r.exercise }}: {{ section.exercise.name }} · {{ date(section.from) }} — {{ date(section.to) }}</h3>
    <p>{{ r.opening }}: {{ money(section.totals.opening) }} EUR</p>
    <div class="table-wrap panel"><table><thead><tr><th>{{ r.date }}</th><th>{{ r.entry }}</th><th>{{ r.concept }}</th><th class="amount">{{ r.debit }}</th><th class="amount">{{ r.credit }}</th><th class="amount">{{ r.balance }}</th></tr></thead><tbody>
-    <tr v-for="row in section.rows" :key="row.id"><td>{{ date(row.entry_date) }}</td><td><button class="report-link" @click="entryId=row.entry_id">{{ row.number }}</button></td><td>{{ row.description }}</td><td class="amount">{{ money(row.debit) }}</td><td class="amount">{{ money(row.credit) }}</td><td class="amount">{{ money(row.balance) }}</td></tr>
+    <tr v-for="row in section.rows" :key="row.id" :data-entry-id="row.entry_id"><td>{{ date(row.entry_date) }}</td><td><button class="report-link" @click="entryId=row.entry_id">{{ row.number }}</button></td><td>{{ row.description }}</td><td class="amount">{{ money(row.debit) }}</td><td class="amount">{{ money(row.credit) }}</td><td class="amount">{{ money(row.balance) }}</td></tr>
     <tr v-if="!section.rows.length"><td colspan="6" class="empty-cell">{{ r.empty }}</td></tr>
    </tbody><tfoot><tr><th colspan="3">{{ r.total }}</th><th class="amount">{{ money(section.totals.debit) }}</th><th class="amount">{{ money(section.totals.credit) }}</th><th class="amount">{{ money(section.totals.closing) }}</th></tr></tfoot></table></div>
    <div class="entry-totals"><span v-for="key in ['opening','debit','credit','closing']" :key="key">{{ r[key] }}<strong>{{ money(section.totals[key]) }} EUR</strong></span></div>

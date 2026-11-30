@@ -104,7 +104,7 @@ async function annualEntry(db,companyId,exerciseId,operationId,day,entry,resultA
  lineTotals(lines);if(lines.length<2)conflict('ANNUAL_UNBALANCED_JOURNAL');
  const [[last]]=await db.execute('SELECT COALESCE(MAX(number),0) AS number FROM journal_entries WHERE company_id=? AND exercise_id=?',[companyId,exerciseId]);
  if(last.number>=4294967295)fail('INVALID_ID');
- const number=last.number+1;
+ const number=id(Number(last.number)+1);
  const [created]=await db.execute(`INSERT INTO journal_entries(company_id,exercise_id,number,entry_date,description,request_id,request_hash,status,entry_type,exercise_operation_id) VALUES (?,?,?,?,?,?,?,'posted',?,?)`,[companyId,exerciseId,number,day,entry.description,randomUUID(),operationHash(entry),entry.entry_type,operationId]);
  for(const [position,line]of lines.entries())await db.execute('INSERT INTO journal_lines(company_id,entry_id,account_id,position,description,debit,credit) VALUES (?,?,?,?,?,?,?)',[companyId,created.insertId,line.account_id,position+1,entry.description,line.debit,line.credit]);
  return {id:created.insertId,number,entry_type:entry.entry_type,entry_date:day,...entry.totals};

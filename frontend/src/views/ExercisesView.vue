@@ -19,6 +19,15 @@ const {company,selectedId,selectExercise,refresh,updateExerciseStatus,reloadData
 const rows=ref([]),loading=ref(false),busy=ref(false),error=ref(''),notice=ref(''),formError=ref(''),form=ref(null),importing=ref(null),operation=ref(null),detailId=ref(null);
 const {can}=useAccess();
 const clearing=ref(null),backupBusy=ref(null);
+const deleting=ref(null),deletePreview=ref(null),deleteCode=ref(''),deleteError=ref(''),deleteBusy=ref(false);
+function deletionError(cause){return ({EXERCISE_DELETE_CONFIRMATION:'Escribe exactamente el nombre del ejercicio.',EXERCISE_DELETE_LAST:'Debe quedar al menos un ejercicio en la empresa.',EXERCISE_DELETE_DEPENDENCIES:'El ejercicio contiene datos o relaciones. Actualiza el resumen para revisarlos.',EXERCISE_NOT_FOUND:'El ejercicio ya no existe.'})[cause.code]||exerciseError(cause);}
+async function reviewDelete(row){deleting.value=row;deletePreview.value=null;deleteCode.value='';deleteError.value='';deleteBusy.value=true;try{deletePreview.value=await api('/exercises/'+row.id+'/delete-preview');}catch(cause){deleteError.value=deletionError(cause);}finally{deleteBusy.value=false;}}
+async function removeExercise(){
+ if(deleteBusy.value||!deletePreview.value?.ready||deleteCode.value!==deleting.value.name)return;
+ deleteBusy.value=true;deleteError.value='';
+ try{const result=await api('/exercises/'+deleting.value.id+'/delete',{method:'POST',body:{exercise_id:deleting.value.id,confirmation:deleteCode.value}});const selected=selectedId.value;deleting.value=null;await refresh(String(company.value.id));selectExercise(String(result.id)===selected?String(result.replacement_id):selected);await load();notice.value='Ejercicio eliminado.';}
+ catch(cause){deleteError.value=deletionError(cause);}finally{deleteBusy.value=false;}
+}
 const withOpening=ref(false),carry=ref(null),carryLoading=ref(false),carryError=ref('');
 let carryGeneration=0;
 async function load(){loading.value=true;error.value='';try{rows.value=await api('/exercises');}catch(e){error.value=exerciseError(e);}finally{loading.value=false;}}
@@ -89,6 +98,7 @@ async function saved(result){
     <RouterLink class="button" :to="{name:'dataBackup',query:{exercise_id:String(row.id)}}">Copia de seguridad / Importar datos</RouterLink>
     <button class="button" :disabled="!can('data_import')||(!!row.entries_count&&!row.import)" :title="row.entries_count&&!row.import?'Revisa el origen de los asientos antes de importar':''" @click="importing=row">{{ row.import?t.update:t.import }}</button><button v-if="can('exercise_clear')" class="button clear-danger-outline" @click="clearing=row">Borrar contabilidad del período</button>
    </div>
+   <button v-if="can('exercise_clear')" class="button clear-danger-outline" @click="reviewDelete(row)">Eliminar ejercicio</button>
    <p v-if="row.last_clear&&can('exercise_clear')" class="exercise-clear-backup">Copia del último borrado <button class="button" :disabled="!!backupBusy" @click="download(row.last_clear.id)">{{ backupBusy===row.last_clear.id?'Descargando…':'Descargar copia de seguridad' }}</button></p>
   </article>
  </div>
@@ -105,6 +115,17 @@ async function saved(result){
    <p v-if="!withOpening" class="notice">{{ t.emptyHelp }}</p>
    <div class="actions"><button class="button primary" :disabled="busy||(withOpening&&(!carry||carryLoading))">{{ busy?'Guardando…':t.create }}</button><button type="button" class="button" :disabled="busy" @click="form=null">{{ t.cancel }}</button></div>
   </form>
+ </FormDialog>
+ <FormDialog v-if="deleting" title="Eliminar ejercicio" :busy="deleteBusy" @close="deleting=null">
+  <p><strong>{{ company.name }} · {{ deleting.name }}</strong></p>
+  <p>Se eliminará el ejercicio completo. Solo se permite si está vacío y no tiene datos, copias ni relaciones vinculadas. Esta acción no se puede deshacer.</p>
+  <p v-if="deleteBusy" role="status">Comprobando / procesando…</p><p v-if="deleteError" role="alert" class="notice error-notice">{{ deleteError }}</p>
+  <template v-if="deletePreview">
+   <p v-if="deletePreview.last_exercise" class="notice">No se puede eliminar el último ejercicio de la empresa.</p>
+   <div v-if="deletePreview.blockers.length" class="notice error-notice"><p>No se puede eliminar porque contiene datos o relaciones:</p><ul><li v-for="item in deletePreview.blockers" :key="item.table+item.column">{{ item.table }}: {{ item.count }}</li></ul><p>Revisa los datos y utiliza, cuando corresponda, «Borrar contabilidad del período». Las copias y el historial también protegen el ejercicio.</p></div>
+   <form v-if="deletePreview.ready" @submit.prevent="removeExercise"><label>Escribe {{ deleting.name }} para confirmar<input v-model="deleteCode" autocomplete="off" :disabled="deleteBusy" required></label><button class="button clear-danger" :disabled="deleteBusy||deleteCode!==deleting.name">Eliminar ejercicio definitivamente</button></form>
+  </template>
+  <div class="actions"><button class="button" :disabled="deleteBusy" @click="reviewDelete(deleting)">Actualizar resumen</button><button class="button" :disabled="deleteBusy" @click="deleting=null">Cancelar</button></div>
  </FormDialog>
  <ExerciseClearDialog v-if="clearing" :exercise="clearing" @close="clearing=null" @cleared="cleared" />
  <JournalImportDialog v-if="importing" :exercise="importing" @close="importing=null" @imported="imported" />

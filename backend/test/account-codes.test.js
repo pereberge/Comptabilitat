@@ -21,13 +21,26 @@ test('short dotted suffixes pad zeros to the company length without changing the
  assert.equal(parseAccountCode('4300.0',8).code,'43000000');
  assert.throws(()=>parseAccountCode('43000000.1',8));
 });
-test('a single subaccount field resolves shorthand and full digits and never selects an incorrect parent',()=>{
+test('a single subaccount field resolves shorthand by full code regardless of the separator position',()=>{
  const accounts=[{id:1,code:'43000002',parent_code:'4300',kind:'subaccount'},{id:2,code:'43000012',parent_code:'4300',kind:'subaccount'},{id:3,code:'40000002',parent_code:'400',kind:'subaccount'}];
  assert.equal(findSubaccount('4300.2',accounts)?.id,1);
  assert.equal(findSubaccount('4300.12',accounts)?.id,2);
  assert.equal(findSubaccount('43000012',accounts)?.id,2);
  assert.equal(findSubaccount(' 400.2 ',accounts)?.id,3);
- for(const value of ['430.2','4300.','4300..2','4300.12345','4300.99','4300',''])assert.equal(findSubaccount(value,accounts),null);
+ assert.equal(findSubaccount('430.2',accounts)?.id,1);
+ for(const value of ['4300.','4300..2','4300.12345','4300.99','4300',''])assert.equal(findSubaccount(value,accounts),null);
+});
+
+test('VAT shorthand fills zeros to eight or ten digits using the available subaccounts',()=>{
+ for(const length of [8,10]){
+  const accounts=['477','472'].map((prefix,index)=>({id:index+1,code:prefix+'21'.padStart(length-3,'0'),parent_code:prefix+'0',kind:'subaccount'}));
+  for(const [index,prefix]of ['477','472'].entries()){
+   for(const suffix of ['21','00021'])assert.equal(findSubaccount(prefix+'.'+suffix,accounts)?.id,index+1);
+   assert.equal(findSubaccount(accounts[index].code,accounts)?.id,index+1);
+  }
+  assert.equal(findSubaccount('477.22',accounts),null);
+  assert.equal(accounts[0].parent_code,'4770');
+ }
 });
 test('catálogo del BOE: nueve grupos, códigos únicos y jerarquía completa',()=>{
  const data=JSON.parse(readFileSync(new URL('../../database/reference/pgc.json',import.meta.url),'utf8'));

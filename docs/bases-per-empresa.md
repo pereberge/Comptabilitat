@@ -1,8 +1,12 @@
 # Una base de dades per empresa
 
+El NIF és obligatori a les altes i no es pot deixar buit. Els noms nous utilitzen el NIF en majúscules sense espais, punts, barres ni guions: per exemple, `contabilidad_B17542549`. L’aplicació rebutja NIF duplicats a les altes i a les edicions. El pla comprova totes les identitats abans de copiar dades.
+
+Les bases ja registrades conserven el seu nom; no es reanomenen automàticament. En mode separat, canviar el NIF per una altra identitat requereix un trasllat controlat i es bloqueja des de la fitxa. Els permisos d’esquema basats en l’antic patró `_company_` s’han d’adaptar als noms nous; és preferible autoritzar els noms exactes del pla.
+
 El mode separat és opcional i es configura amb `COMPANY_DATABASES_ENABLED=true`. Per defecte continua desactivat: actualitzar el codi no trasllada dades ni canvia les connexions.
 
-`DB_NAME` identifica la base central (per exemple, `contabilidad`). Manté usuaris, hashes de contrasenyes, sessions, permisos, IDs del catàleg d'empreses, autoritzacions de Gestió i el registre `company_databases`. Les dades de cada empresa van a `contabilidad_company_<id>`: perfil, logotip, exercicis, comptes, assentaments, factures, cartera, documents, granges, VeriFactu i configuració de còpies. Els IDs es conserven.
+`DB_NAME` identifica la base central (per exemple, `contabilidad`). Manté usuaris, hashes de contrasenyes, sessions, permisos, IDs del catàleg d'empreses, autoritzacions de Gestió i el registre `company_databases`. Les dades de cada empresa van a `contabilidad_<NIF>`: perfil, logotip, exercicis, comptes, assentaments, factures, cartera, documents, granges, VeriFactu i configuració de còpies. Els IDs es conserven.
 
 El backend comprova els permisos abans de buscar la connexió de l'empresa. El client no pot passar un nom de base de dades. Si falta una connexió, es retorna `COMPANY_DATABASE_NOT_CONFIGURED`; no es consulten les dades antigues de la central com a alternativa.
 
@@ -27,7 +31,7 @@ El compte SQL necessita permisos a la central i a les noves bases, inclosos CREA
 
 ```sql
 GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES, TRIGGER
-ON `contabilidad\_company\_%`.* TO 'comptabilitat'@'localhost';
+ON `contabilidad\_%`.* TO 'comptabilitat'@'localhost';
 ```
 
 Els caràcters `_` literals del prefix estan escapats; `%` permet les bases d'empreses noves. Alternativament, concedir permisos a cadascun dels noms exactes que mostra el pla. Per MySQL amb `partial_revokes` activat, utilitzar permisos sobre noms exactes. La creació d'empreses des de la web també requereix permisos per crear el seu esquema.

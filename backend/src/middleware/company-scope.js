@@ -1,3 +1,4 @@
+import {companyHasDeliveryNotes,companyHasTickets} from '../../../shared/company-sales-features.js';
 import { createAccountImportService } from '../services/account-import.js';
 import { createReportService } from '../services/reports.js';
 import { HttpError } from './errors.js';
@@ -27,11 +28,20 @@ import {createInstallmentTaxService} from '../services/installment-tax.js';
 import {createPayrollService} from '../services/payroll.js';
 import {createImportedInvoiceService} from '../integrations/received-invoices.js';
 import {date} from '../services/validation.js';
+import {createSalesQuoteDeliveryService} from '../services/sales-quote-delivery.js';
+import {createSalesQuoteService} from '../services/sales-quotes.js';
+import {createPeopleService} from '../services/people.js';
 import {createPurchaseService} from '../services/purchases.js';
+import {createSalesTicketService} from '../services/sales-tickets.js';
+import {createSalesDeliveryNoteService} from '../services/sales-delivery-notes.js';
+import {createSalesDeliveryInvoicingService} from '../services/sales-delivery-invoicing.js';
 import {createPurchaseOcrService} from '../services/purchase-ocr.js';
 import {createTreasuryPlanningService} from '../services/treasury-planning.js';
 import {createGeneralBankService} from '../services/general-banks.js';
 import {createCompanyBankService} from '../services/company-banks.js';
+import {createGeneralCatalogService} from '../services/general-catalogs.js';
+import {createDocumentListService} from '../services/document-lists.js';
+import {createTradeDocumentDeliveryService} from '../services/trade-document-delivery.js';
 
 // Scope belongs to the request, never to global server state.
 export function companyScope(central, defaultCompanyId, {automaticBackups=createAutomaticBackupManager(central),companyDatabases}={}) {
@@ -42,7 +52,7 @@ export function companyScope(central, defaultCompanyId, {automaticBackups=create
     return {as_of:asOf,companies:reports.flatMap(report=>report.companies).sort((a,b)=>a.name.localeCompare(b.name))};
   }}:createCompanyEvolutionService(central);
   return async (req, res, next) => {
-    if(/^\/general-tables(?:\/|$)/i.test(req.path)){req.generalBanks=createGeneralBankService(central);return next();}
+    if(/^\/general-tables(?:\/|$)/i.test(req.path)){req.generalBanks=createGeneralBankService(central);req.generalCatalogs=createGeneralCatalogService(central);return next();}
     if(req.path.toLowerCase().replace(/\/+$/,'')==='/master/company-evolution'){req.companyEvolution=evolution;return next();}
     if (req.path === '/health' || /^\/companies(?:\/|$)/.test(req.path)) return next();
     const value = req.get('X-Company-Id') ?? String(req.user?.role==='user'?(req.user.company_ids[0]||''):defaultCompanyId);
@@ -51,12 +61,25 @@ export function companyScope(central, defaultCompanyId, {automaticBackups=create
     const companyId = Number(value);
     if(req.user?.role==='user'&&!req.user.company_ids.includes(companyId))throw new HttpError(403,'ACCESS_COMPANY_DENIED');
     const db=companyDatabases?await companyDatabases.forCompany(companyId):central;
-    const [[company]] = await db.execute('SELECT id FROM companies WHERE id=?', [companyId]);
+    const [[company]] = await db.execute('SELECT id,delivery_notes_enabled,sales_tickets_enabled FROM companies WHERE id=?', [companyId]);
     if (!company) throw new HttpError(404, 'COMPANY_NOT_FOUND');
+    if(!['GET','HEAD','OPTIONS'].includes(req.method)){
+      const path=req.path.toLowerCase();
+      if((path==='/sales-tickets'||path.startsWith('/sales-tickets/'))&&!companyHasTickets(company))throw new HttpError(409,'COMPANY_TICKETS_DISABLED');
+      if(((path==='/sales-delivery-notes'||path.startsWith('/sales-delivery-notes/'))||(path==='/purchases/receipts'||path.startsWith('/purchases/receipts/')))&&!companyHasDeliveryNotes(company))throw new HttpError(409,'COMPANY_DELIVERY_NOTES_DISABLED');
+    }
     req.companyId = companyId;
+    req.documentLists=createDocumentListService(db,companyId,{purchasesRead:!!req.user?.permissions?.purchases_read});
+    req.tradeDocumentDelivery=createTradeDocumentDeliveryService(db,companyId,{purchasesRead:!!req.user?.permissions?.purchases_read});
     req.companyBanks=createCompanyBankService(db,companyId,createGeneralBankService(central));
     req.treasuryPlanning=createTreasuryPlanningService(db,companyId,req.user?.key||'local');
+    req.salesQuoteDelivery=createSalesQuoteDeliveryService(db,companyId);
+    req.salesQuotes=createSalesQuoteService(db,companyId,req.user?.key||'local');
+    req.people=createPeopleService(db,companyId,req.user?.key||'local');
     req.purchases=createPurchaseService(db,companyId,req.user?.key||'local');
+    req.salesTickets=createSalesTicketService(db,companyId,req.user?.key||'local');
+    req.salesDeliveryNotes=createSalesDeliveryNoteService(db,companyId,req.user?.key||'local');
+    req.salesDeliveryInvoicing=createSalesDeliveryInvoicingService(db,companyId,req.user?.key||'local');
     req.purchaseOcr=createPurchaseOcrService(db,companyId,req.user?.key||'local');
     req.vat = createVatService(db,companyId);
     req.corporateTax = createCorporateTaxService(db,companyId);
@@ -68,7 +91,7 @@ export function companyScope(central, defaultCompanyId, {automaticBackups=create
     req.exerciseClear = createExerciseClearService(db,companyId);
     req.exerciseOperations = createExerciseOperationService(db, companyId);
     req.journalImport = createJournalImportService(db, companyId);
-    req.invoiceDelivery = createInvoiceDeliveryService(db,companyId);
+    req.invoiceDelivery = createInvoiceDeliveryService(db,companyId,{actor:req.user?.key||'local'});
     req.invoices = createInvoiceService(db, companyId);
     req.portfolio = createPortfolioService(db, companyId);
     req.bankRemittances=createBankRemittanceService(db,companyId,{companyBanks:req.companyBanks});

@@ -1,3 +1,5 @@
+import {parseArticlesCsv,articleCodeKey} from '../../../shared/articles-csv.js';
+import {articlePrice,articleTaxRate} from '../../../shared/article-prices.js';
 import {randomUUID} from 'node:crypto';
 import {HttpError} from '../middleware/errors.js';
 import {withTransaction} from '../db/transaction.js';
@@ -150,7 +152,47 @@ export function createPurchaseService(pool,companyId,actor='local'){
   }
  }
  async function clearLinks(db,kind,doc){for(const line of doc.lines){if(kind==='receipts')await db.execute('DELETE FROM purchase_order_receipts WHERE company_id=? AND receipt_line_id=?',[companyId,line.id]);if(kind==='invoices')await db.execute('DELETE FROM purchase_invoice_links WHERE company_id=? AND invoice_line_id=?',[companyId,line.id]);}}
+ async function createUnit(db,body){
+  const code=text(body.code,20,true),name=text(body.name,100,true);if(!['mass','volume','unit','time','other'].includes(body.dimension))fail('PURCHASE_INVALID_UNIT');
+  const baseId=optionalId(body.base_unit_id);let factor=1000000000n;
+  if(baseId){const [[base]]=await db.execute('SELECT dimension,base_unit_id FROM purchase_units WHERE company_id=? AND id=?',[companyId,baseId]);if(!base||base.dimension!==body.dimension||base.base_unit_id)fail('PURCHASE_INVALID_UNIT');try{factor=purchaseNumber(body.conversion_factor,9);}catch{fail('PURCHASE_INVALID_UNIT');}if(factor<=0n)fail('PURCHASE_INVALID_UNIT');}
+  const [row]=await db.execute('INSERT INTO purchase_units(company_id,code,name,dimension,base_unit_id,conversion_factor) VALUES (?,?,?,?,?,?)',[companyId,code,name,body.dimension,baseId,purchaseDecimal(factor,9)]);const result={id:row.insertId,code,name,dimension:body.dimension,base_unit_id:baseId,conversion_factor:purchaseDecimal(factor,9)};await audit(db,'create','unit',result.id,null,result);return result;
+ }
+ async function createItem(db,body){
+   let unit;
+   if(body.unit_id!==undefined&&body.unit_id!==null&&body.unit_id!==''){
+    if(body.unit)fail('PURCHASE_INVALID_UNIT');
+    [[unit]]=await db.execute('SELECT id FROM purchase_units WHERE company_id=? AND id=?',[companyId,id(body.unit_id)]);if(!unit)fail('PURCHASE_INVALID_UNIT');
+   }else{
+    const definition=body.unit||{code:'u',name:'Unitats',dimension:'unit'};
+    const code=text(definition.code,20,true);
+    [[unit]]=await db.execute('SELECT id,name,dimension,base_unit_id,conversion_factor FROM purchase_units WHERE company_id=? AND code=?',[companyId,code]);
+    if(unit){
+     if(body.unit&&unit.name!==text(definition.name,100,true)||unit.dimension!==definition.dimension||unit.base_unit_id!==optionalId(definition.base_unit_id))fail('PURCHASE_INVALID_UNIT');
+     if(unit.base_unit_id){let factor;try{factor=purchaseDecimal(purchaseNumber(definition.conversion_factor,9),9);}catch{fail('PURCHASE_INVALID_UNIT');}if(factor!==unit.conversion_factor)fail('PURCHASE_INVALID_UNIT');}
+    }else unit=await createUnit(db,definition);
+   }
+   let salesPrice,taxRate;try{salesPrice=articlePrice(body.sales_price);taxRate=articleTaxRate(body.tax_rate);}catch(error){fail(error.message);}
+   const code=text(body.code,60,true),description=text(body.description,300,true);const [row]=await db.execute('INSERT INTO purchase_items(company_id,code,description,unit_id,sales_price,tax_rate,active) VALUES (?,?,?,?,?,?,?)',[companyId,code,description,unit.id,salesPrice,taxRate,body.active===0?0:1]);const result={id:row.insertId,code,description,unit_id:unit.id,sales_price:salesPrice,tax_rate:taxRate,active:body.active===0?0:1};
+   if(body.supplier_code){await supplier(db,body.supplier_account_id);await db.execute('INSERT INTO purchase_supplier_items(company_id,supplier_account_id,item_id,supplier_code) VALUES (?,?,?,?)',[companyId,id(body.supplier_account_id),result.id,text(body.supplier_code,100,true)]);}await audit(db,'create','item',result.id,null,result);return result;
+ }
+ async function importContext(db){
+  const [items]=await db.execute('SELECT * FROM purchase_items WHERE company_id=? ORDER BY id',[companyId]);
+  const [units]=await db.execute('SELECT * FROM purchase_units WHERE company_id=? ORDER BY id',[companyId]);
+  const [suppliers]=await db.execute("SELECT id,code FROM accounts WHERE company_id=? AND kind='subaccount' AND LEFT(code,3) IN ('400','410') ORDER BY id",[companyId]);return {items,units,suppliers};
+ }
+ function csvRows(csv){try{return parseArticlesCsv(csv);}catch(error){fail(error.message);}}
+ function importPlan(rows,context){return rows.map(row=>{
+  if(row.error)return row;const unit=context.units.find(unit=>articleCodeKey(unit.code)===articleCodeKey(row.unit_code)),supplier=context.suppliers.find(account=>account.code===row.supplier_account_code);
+  const error=context.items.some(item=>articleCodeKey(item.code)===articleCodeKey(row.code))?'ARTICLE_CSV_DUPLICATE':!unit&&row.unit_code!=='u'?'PURCHASE_INVALID_UNIT':row.supplier_account_code&&!supplier?'ARTICLE_CSV_SUPPLIER':null;
+  return {...row,unit_id:unit?.id,supplier_account_id:supplier?.id,...(error?{error}:{})};
+ });}
  const service={
+  async previewItemImport(body){const rows=csvRows(body?.csv);return withTransaction(pool,async db=>{const context=await importContext(db),items=importPlan(rows,context);return {rows:items,ready:items.every(row=>!row.error),source_hash:hash(context)};});},
+  importItems:body=>operation('item.import',body?.request_id,body,async db=>{
+   if(body.reviewed!==true)fail('ARTICLE_IMPORT_REVIEW');const context=await importContext(db);if(hash(context)!==body.source_hash)conflict('ARTICLE_IMPORT_CHANGED');const rows=importPlan(csvRows(body.csv),context);if(rows.some(row=>row.error))fail('ARTICLE_CSV_ERRORS');
+   for(const row of rows)await createItem(db,row);return {imported:rows.length};
+  }),
   createSupplier:body=>{
    let party;try{party=normalizePartyProfile(body?.party);}catch(error){fail(error.message);}party.tax_id=partyTaxId(party.tax_id);if(!party.name||!party.tax_id)fail('PURCHASE_SUPPLIER_DATA_REQUIRED');
    return operation('supplier.prepare',body.request_id,{party},async db=>{
@@ -159,8 +201,7 @@ export function createPurchaseService(pool,companyId,actor='local'){
    });
   },
   async catalog(){
-   const [units]=await pool.execute('SELECT * FROM purchase_units WHERE company_id=? ORDER BY code',[companyId]);
-   const [items]=await pool.execute('SELECT i.*,u.code AS unit_code FROM purchase_items i JOIN purchase_units u ON u.company_id=i.company_id AND u.id=i.unit_id WHERE i.company_id=? ORDER BY i.code',[companyId]);
+   const {units,items}=await service.items();
    const [suppliers]=await pool.execute("SELECT id,code,description,party_profile FROM accounts WHERE company_id=? AND kind='subaccount' AND (code LIKE '400%' OR code LIKE '410%') ORDER BY description",[companyId]);
    const sources=[];
    for(const [kind,[table,lines]]of Object.entries(types).filter(([kind])=>kind!=='invoices')){
@@ -168,16 +209,23 @@ export function createPurchaseService(pool,companyId,actor='local'){
    }
    return {units,items,suppliers,sources};
   },
-  createUnit:body=>operation('unit.create',body.request_id,body,async db=>{
-   const code=text(body.code,20,true),name=text(body.name,100,true);if(!['mass','volume','unit','time','other'].includes(body.dimension))fail('PURCHASE_INVALID_UNIT');
-   const baseId=optionalId(body.base_unit_id);let factor=1000000000n;
-   if(baseId){const [[base]]=await db.execute('SELECT dimension,base_unit_id FROM purchase_units WHERE company_id=? AND id=?',[companyId,baseId]);if(!base||base.dimension!==body.dimension||base.base_unit_id)fail('PURCHASE_INVALID_UNIT');try{factor=purchaseNumber(body.conversion_factor,9);}catch{fail('PURCHASE_INVALID_UNIT');}if(factor<=0n)fail('PURCHASE_INVALID_UNIT');}
-   const [row]=await db.execute('INSERT INTO purchase_units(company_id,code,name,dimension,base_unit_id,conversion_factor) VALUES (?,?,?,?,?,?)',[companyId,code,name,body.dimension,baseId,purchaseDecimal(factor,9)]);const result={id:row.insertId,code,name,dimension:body.dimension,base_unit_id:baseId,conversion_factor:purchaseDecimal(factor,9)};await audit(db,'create','unit',result.id,null,result);return result;
-  }),
-  createItem:body=>operation('item.create',body.request_id,body,async db=>{
-   const [[unit]]=await db.execute('SELECT id FROM purchase_units WHERE company_id=? AND id=?',[companyId,id(body.unit_id)]);if(!unit)fail('PURCHASE_INVALID_UNIT');
-   const code=text(body.code,60,true),description=text(body.description,300,true);const [row]=await db.execute('INSERT INTO purchase_items(company_id,code,description,unit_id) VALUES (?,?,?,?)',[companyId,code,description,unit.id]);const result={id:row.insertId,code,description,unit_id:unit.id};
-   if(body.supplier_code){await supplier(db,body.supplier_account_id);await db.execute('INSERT INTO purchase_supplier_items(company_id,supplier_account_id,item_id,supplier_code) VALUES (?,?,?,?)',[companyId,id(body.supplier_account_id),result.id,text(body.supplier_code,100,true)]);}await audit(db,'create','item',result.id,null,result);return result;
+  createUnit:body=>operation('unit.create',body.request_id,body,db=>createUnit(db,body)),
+  async items(){
+   const [units]=await pool.execute('SELECT * FROM purchase_units WHERE company_id=? ORDER BY code',[companyId]);
+   const [items]=await pool.execute('SELECT i.*,u.code AS unit_code FROM purchase_items i JOIN purchase_units u ON u.company_id=i.company_id AND u.id=i.unit_id WHERE i.company_id=? ORDER BY i.code',[companyId]);
+   return {units,items};
+  },
+  createItem:body=>operation('item.create',body.request_id,body,db=>createItem(db,body)),
+  updateItemPrice:(target,body)=>operation('item.price',body.request_id,{target:id(target),body},async db=>{
+   if(!Object.hasOwn(body,'previous_price')||!Object.hasOwn(body,'sales_price'))fail('ARTICLE_INVALID_PRICE');
+   let price,previous;try{price=articlePrice(body.sales_price);previous=articlePrice(body.previous_price);}catch{fail('ARTICLE_INVALID_PRICE');}
+   const [[before]]=await db.execute('SELECT * FROM purchase_items WHERE company_id=? AND id=?',[companyId,id(target)]);
+   if(!before)fail('PURCHASE_INVALID_ITEM');
+   if(before.sales_price!==previous)conflict('ARTICLE_PRICE_CHANGED');
+   let taxRate=before.tax_rate;if(Object.hasOwn(body,'tax_rate')){if(!Object.hasOwn(body,'previous_tax_rate'))fail('ARTICLE_INVALID_TAX');try{taxRate=articleTaxRate(body.tax_rate);if(articleTaxRate(body.previous_tax_rate)!==before.tax_rate)conflict('ARTICLE_PRICE_CHANGED');}catch(error){if(error instanceof HttpError)throw error;fail(error.message);}}
+
+   await db.execute('UPDATE purchase_items SET sales_price=?,tax_rate=? WHERE company_id=? AND id=?',[price,taxRate,companyId,before.id]);
+   const result={...before,sales_price:price,tax_rate:taxRate};await audit(db,'price','item',before.id,before,result);return result;
   }),
   async list(kind){const [table,lines]=type(kind);const [rows]=await pool.execute(`SELECT d.*,a.description AS supplier_name,(SELECT COUNT(*) FROM ${lines} l WHERE l.company_id=d.company_id AND l.document_id=d.id) AS line_count FROM ${table} d LEFT JOIN accounts a ON a.company_id=d.company_id AND a.id=d.supplier_account_id WHERE d.company_id=? ORDER BY d.document_date DESC,d.id DESC LIMIT 500`,[companyId]);
    if(kind==='receipts'&&rows.length){

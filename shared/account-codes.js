@@ -18,7 +18,7 @@ export function findSubaccount(input,accounts){
     const length=account.code.length;
     if(!parsed.has(length)){try{parsed.set(length,parseAccountCode(value,length));}catch{parsed.set(length,null);}}
     const result=parsed.get(length);
-    return result?.kind==='subaccount'&&result.code===account.code&&(!result.parentCode||result.parentCode===account.parent_code);
+    return result?.kind==='subaccount'&&result.code===account.code;
   })||null;
 }
 export function displayAccountCode(account) {

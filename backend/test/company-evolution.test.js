@@ -63,3 +63,18 @@ test('evolution preserves negative equity, losses and cents beyond floating poin
  const year=buildCompanyEvolution([company],[exercise(1,2025)],loss,'2026-10-24').companies[0].years[0];
  assert.equal(year.net_equity,'-25.01');assert.equal(year.profit,'-25.01');assert.equal(year.needs_review,true);
 });
+
+test('each exercise exposes its actual balance review causes, amounts and accounts',()=>{
+ const rows=[row(1,'5720','-25.01'),row(2,'6220','25.01','-25.01'),row(3,'999','10.00','0.00',2)];
+ const report=buildCompanyEvolution([company],[exercise(1,2024),exercise(2,2025),exercise(3,2026)],rows,'2026-11-13');
+ const [sign,unclassified,empty]=report.companies[0].years;
+ assert.equal(sign.needs_review,true);assert.equal(sign.balance_review.checks.balanced,true);
+ const warning=sign.balance_review.diagnostic.warnings.find(item=>item.code==='UNUSUAL_SIGN');
+ assert.equal(warning.account.code,'57200000');assert.equal(warning.account.signed_balance,'-25.01');
+ assert.equal(unclassified.balance_review.diagnostic.unclassified[0].code,'99900000');
+ assert.equal(unclassified.balance_review.diagnostic.unclassified[0].reason,'DIRECT_EQUITY_REQUIRES_ALLOCATION');
+ assert.ok(unclassified.balance_review.diagnostic.warnings.some(item=>item.code==='UNBALANCED_JOURNAL'&&item.amount==='10.00'));
+ assert.ok(!sign.balance_review.diagnostic.unclassified.length);assert.equal(empty.needs_review,false);assert.equal(empty.balance_review,undefined);
+ const valid=buildCompanyEvolution([company],[exercise(1,2024)],[row(1,'5720','100.00'),row(2,'1000','-100.00')],'2026-11-13').companies[0].years[0];
+ assert.equal(valid.needs_review,false);assert.equal(valid.balance_review,undefined);
+});

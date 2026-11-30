@@ -31,12 +31,12 @@ test('MySQL: company creation, initial exercise, persistent logos and isolated a
     const firstResponse = await request('/companies', { name: prefix + ' One', exercise, logo, ...profile });
     assert.equal(firstResponse.status, 201);
     const first = await firstResponse.json(); ids.push(first.id);
-    const secondResponse = await request('/companies', { name: prefix + ' Two', exercise });
+    const secondResponse = await request('/companies', { name: prefix + ' Two', tax_id:'B12345682', exercise });
     assert.equal(secondResponse.status, 201);
     const second = await secondResponse.json(); ids.push(second.id);
     assert.notEqual(first.id, second.id);
     assert.equal(second.logo_url, null);
-    assert.equal(second.tax_id, '');
+    assert.equal(second.tax_id, 'B12345682');
     assert.equal(second.iban, '');
     for (const [field, value] of Object.entries(profile)) assert.equal(first[field], value, field);
     const profileResponse = await fetch(base + '/api/companies/' + first.id, { headers: { 'X-Company-Id': String(second.id) } });
@@ -124,7 +124,7 @@ test('MySQL: company creation, initial exercise, persistent logos and isolated a
         },
       };
     } };
-    await assert.rejects(createContextService(failingPool, config.companyId).createCompany({ name: prefix + ' Rollback', exercise, logo }), /Injected logo failure/);
+    await assert.rejects(createContextService(failingPool, config.companyId).createCompany({ name: prefix + ' Rollback', tax_id:'B12345690', exercise, logo }), /Injected logo failure/);
     const [[rollback]] = await pool.execute('SELECT COUNT(*) AS total FROM companies WHERE name = ?', [prefix + ' Rollback']);
     assert.equal(rollback.total, 0);
   } finally {

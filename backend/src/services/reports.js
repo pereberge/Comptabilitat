@@ -72,10 +72,21 @@ export function createReportService(pool, companyId) {
       });
       return { rows, totals: serialize(balances(opening, debit, credit)) };
   }
+  async function ledgerResult(db,meta,account){
+    if(!meta.multi_exercise)return {...meta,account,...await ledgerPeriod(db,meta,account)};
+    const sections=[];
+    for(const exercise of meta.exercises){
+      const period={...meta,exercise,from:exercise.start_date>meta.from?exercise.start_date:meta.from,to:exercise.end_date<meta.to?exercise.end_date:meta.to};
+      sections.push({exercise,from:period.from,to:period.to,...await ledgerPeriod(db,period,account)});
+    }
+    // Annual openings and closings belong to their own exercise. Never sum balances across years.
+    return {...meta,account,sections};
+  }
   return {
     ledger(query) { return snapshot(async db => {
-      const meta = await ledgerContext(db, query);
+      let meta = await ledgerContext(db, query);
       if(query.latest!==undefined&&![true,false,'true','false'].includes(query.latest))fail('INVALID_REPORT_FILTER');
+      if(query.fallback_latest!==undefined&&![true,false,'true','false'].includes(query.fallback_latest))fail('INVALID_REPORT_FILTER');
       let accountId=query.account_id;
       if(!accountId&&(query.latest===true||query.latest==='true')){
         if(meta.multi_exercise)fail('INVALID_REPORT_FILTER');
@@ -88,14 +99,19 @@ export function createReportService(pool, companyId) {
       }
       const [[account]] = await db.execute("SELECT a.*,p.code AS parent_code FROM accounts a LEFT JOIN accounts p ON p.id=a.parent_id AND p.company_id=a.company_id WHERE a.company_id=? AND a.id=? AND a.kind='subaccount'", [companyId, id(accountId)]);
       if (!account) throw new HttpError(404, 'ACCOUNT_NOT_FOUND');
-      if (!meta.multi_exercise) return {...meta,account,...await ledgerPeriod(db,meta,account)};
-      const sections = [];
-      for (const exercise of meta.exercises) {
-        const period = {...meta,exercise,from:exercise.start_date > meta.from ? exercise.start_date : meta.from,to:exercise.end_date < meta.to ? exercise.end_date : meta.to};
-        sections.push({exercise,from:period.from,to:period.to,...await ledgerPeriod(db,period,account)});
-      }
-      // Annual openings and closings belong to their own exercise. Never sum balances across years.
-      return {...meta,account,sections};
+      const result=await ledgerResult(db,meta,account);
+      const empty=meta.multi_exercise?result.sections.every(section=>!section.rows.length):!result.rows.length;
+      if(!empty||!(query.fallback_latest===true||query.fallback_latest==='true'))return result;
+      const range=meta.multi_exercise?await ledgerContext(db,{...query,from:undefined,to:undefined}):meta;
+      const periods=range.exercises||[range.exercise],start=periods[0].start_date;
+      const [[last]]=await db.execute(`SELECT e.entry_date FROM journal_entries e JOIN journal_lines l ON l.company_id=e.company_id AND l.entry_id=e.id
+        WHERE e.company_id=? AND e.exercise_id IN (${periods.map(()=>'?').join(',')}) AND l.account_id=? AND e.status='posted'
+        AND e.entry_date>=? AND e.entry_date<? AND (?=0 OR e.entry_type<>'closing') AND (?=0 OR e.entry_type NOT IN ('opening','regularization','closing'))
+        ORDER BY e.entry_date DESC,e.number DESC,l.position DESC,l.id DESC LIMIT 1`,[companyId,...periods.map(period=>period.id),account.id,start,meta.from,meta.exclude_closing,meta.exclude_annual]);
+      if(!last)return result;
+      const adjustment={requested_from:meta.from,requested_to:meta.to,last_entry_date:last.entry_date};
+      meta=await ledgerContext(db,{...query,from:last.entry_date,to:meta.to});
+      return {...await ledgerResult(db,meta,account),range_adjustment:adjustment};
     }); },
     trialBalance(query) { return snapshot(db => trialBalance(db, query)); },
     profitLoss(query) { return snapshot(async db => {

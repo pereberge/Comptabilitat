@@ -4,11 +4,33 @@ import { randomUUID } from 'node:crypto';
 import { cents,decimal,signedCents } from '../../shared/money.js';
 import {journalTotals} from '../../shared/journal-totals.js';
 import { validateEntry,date } from '../src/services/validation.js';
+import {postJournalEntry} from '../src/services/accounting.js';
 const valid=()=>({exercise_id:1,entry_date:'2026-10-15',description:'Compra',request_id:randomUUID(),lines:[
  {account_id:1,description:'Compra',debit:'1000',credit:'0'},
  {account_id:2,description:'IVA',debit:'210',credit:'0'},
  {account_id:3,description:'Proveedor',debit:'0',credit:'1210'},
 ]});
+test('journal numbering increments numeric and string database values without concatenation or overflow',async()=>{
+ for(const last of [0,'0',250111,'250111','4294967294','4294967295','4294967296']){
+  let insertedNumber;
+  const db={execute:async(sql,params)=>{
+   if(sql.startsWith('SELECT * FROM accounting_exercises'))return [[{id:1,status:'open',start_date:'2026-01-01',end_date:'2026-12-31'}]];
+   if(sql.startsWith('SELECT id,request_hash'))return [[]];
+   if(sql.startsWith('SELECT kind'))return [[{kind:'subaccount'}]];
+   if(sql.startsWith('SELECT COALESCE(MAX(number)'))return [[{number:last}]];
+   if(sql.startsWith('INSERT INTO journal_entries')){insertedNumber=params[2];return [{insertId:10}];}
+   if(sql.startsWith('INSERT INTO journal_lines'))return [{}];
+   assert.fail('Unexpected query: '+sql);
+  }};
+  if(Number(last)>=4294967295){
+   await assert.rejects(postJournalEntry(db,1,valid()),cause=>cause.code==='INVALID_ID');
+   assert.equal(insertedNumber,undefined);
+  }else{
+   const result=await postJournalEntry(db,1,valid());
+   assert.equal(result.number,Number(last)+1);assert.equal(insertedNumber,Number(last)+1);
+  }
+ }
+});
 test('céntimos exactos y coma decimal',()=>{
  assert.equal(cents('0.10')+cents('0,20'),cents('0.30'));
  assert.equal(decimal(cents('9999999999999.99')),'9999999999999.99');

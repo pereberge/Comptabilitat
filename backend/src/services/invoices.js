@@ -14,6 +14,7 @@ import { emptyPartyProfile,completeFiscalProfile,invoicePartyProfile } from '../
 import {normalizePartyPaymentProfile,partyPaymentReceipts} from '../../../shared/party-payments.js';
 import {createInvoiceDatesService} from './invoice-dates.js';
 import {purchaseAccountingLink} from './purchase-accounting-link.js';
+import {salesInvoiceNotes} from './sales-delivery-links.js';
 
 export function createInvoiceService(pool,companyId){
  const invoiceDates=createInvoiceDatesService(pool,companyId);
@@ -26,7 +27,7 @@ export function createInvoiceService(pool,companyId){
   const {account_party_profile:accountProfile,...record}=invoice;
   const issuer=typeof invoice.issuer_snapshot==='string'?JSON.parse(invoice.issuer_snapshot):invoice.issuer_snapshot;
   const currentCompany=await createCompanyService(db).getCompany(companyId);
-  return {...record,documents,purchase_document:await purchaseAccountingLink(db,companyId,invoice.id),verifactu:await invoiceFiscalInfo(db,companyId,invoice.id),issuer_snapshot:issuer,issuer_fiscal:completeFiscalProfile(issuer,currentCompany),party_fiscal:completeFiscalProfile(invoicePartyProfile(record),accountProfile),lines,receipts};
+  return {...record,documents,purchase_document:await purchaseAccountingLink(db,companyId,invoice.id),sales_delivery_notes:await salesInvoiceNotes(db,companyId,invoice.id),verifactu:await invoiceFiscalInfo(db,companyId,invoice.id),issuer_snapshot:issuer,issuer_fiscal:completeFiscalProfile(issuer,currentCompany),party_fiscal:completeFiscalProfile(invoicePartyProfile(record),accountProfile),lines,receipts};
  }
  return {
   dates:invoiceDates.get,

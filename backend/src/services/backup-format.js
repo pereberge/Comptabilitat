@@ -1,3 +1,7 @@
+import {date as validateQuoteDate} from './validation.js';
+import {normalizeSalesFeatures} from '../../../shared/company-sales-features.js';
+import {normalizePartyProfile as normalizePersonProfile,accountPartyType as personAccountType} from '../../../shared/account-party.js';
+import {partyTaxId as personTaxId} from '../../../shared/party-identity.js';
 import { createHash } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { HttpError } from '../middleware/errors.js';
@@ -17,7 +21,12 @@ import {normalizeReceivedInvoice} from '../integrations/invoice-contract.js';
 import {normalizePayrollEmployee,normalizePayrollSettings,normalizePayrollInput,calculatePayroll,payrollCanonical} from '../../../shared/payroll.js';
 import {purchaseBackupTables} from './purchase-backup.js';
 import {treasuryBackupTables} from './treasury-backup.js';
+import {articlePrice,articleTaxRate} from '../../../shared/article-prices.js';
 import {purchaseLine,purchaseNumber} from '../../../shared/purchases.js';
+import {normalizeSalesQuote} from './sales-quotes.js';
+import {normalizeSalesTicket} from './sales-tickets.js';
+import {normalizeSalesDeliveryNote} from './sales-delivery-notes.js';
+import {calculateInvoice} from '../../../shared/invoice-money.js';
 
 export const MAX_BACKUP_FILE = 100 * 1024 * 1024;
 export const MAX_BACKUP_JSON = 256 * 1024 * 1024;
@@ -31,6 +40,8 @@ export const TABLES = {
  corporate_tax_drafts: {key:['exercise_id'],refs:{exercise_id:'accounting_exercises'}},
  installment_tax_drafts:{key:['exercise_id','tax_year','period'],refs:{exercise_id:'accounting_exercises'}},
  accounts: { key: ['code'], refs: { parent_id:'accounts' } },
+ people:{key:['request_id'],refs:{}},
+ person_accounts:{key:['account_id'],refs:{person_id:'people',account_id:'accounts'}},
  payroll_employees:{key:['code'],refs:{}},
  bank_connections: { key: ['iban'], refs: { account_id:'accounts' } },
  company_banks:{key:['bank_id'],refs:{}},
@@ -53,6 +64,7 @@ export const TABLES = {
  payroll_slips:{key:['request_id'],refs:{exercise_id:'accounting_exercises',employee_id:'payroll_employees',entry_id:'journal_entries',reversal_entry_id:'journal_entries'}},
  trade_invoices: { key: ['request_id'], refs: { exercise_id:'accounting_exercises',party_account_id:'accounts',offset_account_id:'accounts',vat_account_id:'accounts',withholding_account_id:'accounts',entry_id:'journal_entries',void_entry_id:'journal_entries' } },
  trade_invoice_lines: { key: ['invoice_id','position'], refs: { invoice_id:'trade_invoices' } },
+ invoice_email_deliveries:{key:['request_id'],refs:{invoice_id:'trade_invoices'}},
  portfolio_receipts: { key: ['invoice_id','position'], refs: { invoice_id:'trade_invoices' } },
  portfolio_settlements: { key: ['request_id'], refs: { exercise_id:'accounting_exercises',receipt_id:'portfolio_receipts',bank_account_id:'accounts',entry_id:'journal_entries',reversal_entry_id:'journal_entries' } },
  bank_remittances:{key:['request_id'],refs:{}},
@@ -61,15 +73,26 @@ export const TABLES = {
  integration_received_invoices: { key: ['source_system','external_id'], refs: {exercise_id:'accounting_exercises',supplier_account_id:'accounts',invoice_id:'trade_invoices',entry_id:'journal_entries'} },
  supplier_expense_preferences: {key:['supplier_tax_id'],refs:{expense_account_id:'accounts'}},
  ...purchaseBackupTables,
+ sales_delivery_notes:{key:['request_id'],refs:{customer_account_id:'accounts'}},
+ sales_delivery_note_lines:{key:['document_id','position'],refs:{document_id:'sales_delivery_notes',item_id:'purchase_items'}},
+ sales_quotes:{key:['request_id'],refs:{customer_account_id:'accounts'}},
+ sales_quote_lines:{key:['document_id','position'],refs:{document_id:'sales_quotes',item_id:'purchase_items'}},
+ sales_tickets:{key:['request_id'],refs:{customer_account_id:'accounts'}},
+ sales_ticket_lines:{key:['document_id','position'],refs:{document_id:'sales_tickets',item_id:'purchase_items'}},
+ sales_ticket_delivery_notes:{key:['ticket_id'],refs:{ticket_id:'sales_tickets',note_id:'sales_delivery_notes'}},
+ sales_delivery_note_invoices:{key:['note_id','invoice_id'],refs:{note_id:'sales_delivery_notes',invoice_id:'trade_invoices'}},
  ...treasuryBackupTables,
 };
 export const TABLE_ORDER = Object.keys(TABLES);
 export const SHARED = new Set(['companies','company_details','company_logos','vat_drafts','accounts','bank_connections','bank_reconciliation_rules','bank_remittances','suppliers','company_documents','pig_farms','farm_lots','farm_documents','integration_received_invoices','supplier_expense_preferences','payroll_settings','payroll_employees']);
 export const FARM_TABLES = new Set(['pig_farms','farm_lots','farm_sales','farm_deaths','farm_care_costs','farm_feed_transfers','farm_documents','farm_invoices','farm_cost_lines']);
 export const OPTIONAL_TABLES=new Set([...FARM_TABLES,'integration_received_invoices','supplier_expense_preferences','bank_reconciliation_rules','vat_drafts','bank_remittances','corporate_tax_drafts','installment_tax_drafts','payroll_settings','payroll_employees','payroll_slips']);
+OPTIONAL_TABLES.add('invoice_email_deliveries');
+for(const table of ['people','person_accounts','sales_quotes','sales_quote_lines']){SHARED.add(table);OPTIONAL_TABLES.add(table);}
 SHARED.add('company_banks');OPTIONAL_TABLES.add('company_banks');
 for(const table of Object.keys(treasuryBackupTables)){SHARED.add(table);OPTIONAL_TABLES.add(table);}
 for(const table of Object.keys(purchaseBackupTables)){SHARED.add(table);OPTIONAL_TABLES.add(table);}
+for(const table of ['sales_delivery_notes','sales_delivery_note_lines','sales_delivery_note_invoices','sales_tickets','sales_ticket_lines','sales_ticket_delivery_notes']){SHARED.add(table);OPTIONAL_TABLES.add(table);}
 export const fail = (code, status=400) => { throw new HttpError(status, code); };
 export const sha = value => createHash('sha256').update(typeof value==='string'||Buffer.isBuffer(value)?value:JSON.stringify(value)).digest('hex');
 export const encodeRow = row => Object.fromEntries(Object.entries(row).map(([key,value])=>[key,Buffer.isBuffer(value)?{$binary_base64:value.toString('base64')}:value]));
@@ -153,10 +176,78 @@ export function validateBackup(data) {
   for(const [field,target]of Object.entries(TABLES[table].refs))if(row[field]!=null&&!indexes[target].has(row[field]))fail('BACKUP_BROKEN_LINKS');
   if(!SHARED.has(table)&&row.exercise_id!=null&&owned[table].has(identity(row))&&!periods.has(row.exercise_id))fail('BACKUP_INVALID_FILE');
   if(owned[table].has(identity(row))&&table==='journal_lines'&&!owned.journal_entries.has(row.entry_id))fail('BACKUP_BROKEN_LINKS');
-  if(owned[table].has(identity(row))&&['trade_invoice_lines','portfolio_receipts'].includes(table)&&!owned.trade_invoices.has(row.invoice_id))fail('BACKUP_BROKEN_LINKS');
+  if(owned[table].has(identity(row))&&['trade_invoice_lines','portfolio_receipts','invoice_email_deliveries'].includes(table)&&!owned.trade_invoices.has(row.invoice_id))fail('BACKUP_BROKEN_LINKS');
   if(owned[table].has(identity(row))&&table==='farm_cost_lines'&&!owned.farm_invoices.has(row.invoice_id))fail('BACKUP_BROKEN_LINKS');
  }
- for(const table of ['purchase_order_lines','purchase_receipt_lines','purchase_invoice_lines'])for(const row of [...data.tables[table],...data.references[table]]){try{purchaseLine(row,{unpriced:true});}catch{fail('BACKUP_INVALID_ACCOUNTING');}}
+ const personTaxes=new Set();
+ for(const person of [...data.tables.people,...data.references.people]){try{
+  const profile=normalizePersonProfile(person.profile),tax=personTaxId(profile.tax_id)||null;
+  if(person.active!==undefined&&![0,1].includes(person.active))throw new Error();
+   if(person.tax_key!==tax||!Number.isSafeInteger(person.version)||person.version<1||tax&&personTaxes.has(tax))throw new Error();if(tax)personTaxes.add(tax);
+ }catch{fail('BACKUP_INVALID_ACCOUNTING');}}
+ for(const link of [...data.tables.person_accounts,...data.references.person_accounts]){try{
+  const person=indexes.people.get(link.person_id),account=indexes.accounts.get(link.account_id);
+  if(!personAccountType(account)||JSON.stringify(normalizePersonProfile(person.profile))!==JSON.stringify(normalizePersonProfile(account.party_profile)))throw new Error();
+ }catch{fail('BACKUP_INVALID_ACCOUNTING');}}
+ const emailSequences=new Map();
+ for(const row of [...data.tables.invoice_email_deliveries,...data.references.invoice_email_deliveries]){
+  const content=binaryValue(row.eml_content);
+  if(!Number.isSafeInteger(row.send_number)||row.send_number<1||row.is_copy!==(row.send_number===1?0:1)||!['generated','original'].includes(row.source)||typeof row.eml_filename!=='string'||!/^[A-Za-z0-9._-]+\.eml$/.test(row.eml_filename)||sha(content)!==row.eml_sha256||!content.toString('utf8',0,64).startsWith('X-Unsent: 1\r\n')||typeof row.request_id!=='string'||!/^[a-f0-9-]{36}$/i.test(row.request_id)||typeof row.request_hash!=='string'||!/^[a-f0-9]{64}$/i.test(row.request_hash))fail('BACKUP_INVALID_ACCOUNTING');
+  if(!emailSequences.has(row.invoice_id))emailSequences.set(row.invoice_id,[]);emailSequences.get(row.invoice_id).push(row.send_number);
+ }
+ for(const sequence of emailSequences.values())if(sequence.sort((a,b)=>a-b).some((number,index)=>number!==index+1))fail('BACKUP_INVALID_ACCOUNTING');
+ for(const row of [...data.tables.purchase_items,...data.references.purchase_items]){try{articlePrice(row.sales_price);articleTaxRate(row.tax_rate);}catch{fail('BACKUP_INVALID_ACCOUNTING');}}
+ for(const table of ['purchase_order_lines','purchase_receipt_lines','purchase_invoice_lines','sales_delivery_note_lines'])for(const row of [...data.tables[table],...data.references[table]]){try{purchaseLine(row,{unpriced:true});}catch{fail('BACKUP_INVALID_ACCOUNTING');}}
+ const salesLines=new Map();
+ for(const line of [...data.tables.sales_delivery_note_lines,...data.references.sales_delivery_note_lines]){if(!salesLines.has(line.document_id))salesLines.set(line.document_id,[]);salesLines.get(line.document_id).push(line);}
+ for(const row of [...data.tables.sales_delivery_notes,...data.references.sales_delivery_notes]){try{
+  normalizeSalesDeliveryNote({...row,lines:salesLines.get(row.id)||[]});
+  const customer=indexes.accounts.get(row.customer_account_id);
+  if(customer?.kind!=='subaccount'||!['430','440'].some(prefix=>customer.code.startsWith(prefix))||!['draft','confirmed','cancelled'].includes(row.status)||!Number.isSafeInteger(row.version)||row.version<1||row.status==='cancelled'&&!row.cancel_reason?.trim())throw new Error();
+ }catch{fail('BACKUP_INVALID_ACCOUNTING');}}
+ for(const company of data.tables.companies){try{
+  const body={};for(const key of ['delivery_notes_enabled','sales_tickets_enabled'])if(Object.hasOwn(company,key)){if(![true,false,0,1].includes(company[key]))throw new Error();body[key]=!!company[key];}normalizeSalesFeatures(body);
+ }catch{fail('BACKUP_INVALID_ACCOUNTING');}}
+ const quoteLines=new Map();
+ for(const line of [...data.tables.sales_quote_lines,...data.references.sales_quote_lines]){if(!quoteLines.has(line.document_id))quoteLines.set(line.document_id,[]);quoteLines.get(line.document_id).push(line);}
+ for(const quote of [...data.tables.sales_quotes,...data.references.sales_quotes]){try{
+  normalizeSalesQuote({...quote,lines:quoteLines.get(quote.id)||[]});const customer=indexes.accounts.get(quote.customer_account_id);
+  if(!personAccountType(customer)||personAccountType(customer)!=='customer'||!['draft','confirmed','accepted','cancelled'].includes(quote.status)||!Number.isSafeInteger(quote.version)||quote.version<1)throw new Error();
+  if(quote.status==='cancelled'&&!quote.cancel_reason?.trim())throw new Error();
+  if(quote.status==='accepted'&&!quote.accepted_on)throw new Error();
+  if(quote.accepted_on)validateQuoteDate(quote.accepted_on);
+  if(quote.accepted_on&&(quote.accepted_on<quote.document_date||quote.accepted_on>quote.valid_until||!/^\d{4}-\d{2}-\d{2}$/.test(quote.accepted_on)))throw new Error();
+  if(['confirmed','accepted'].includes(quote.status)||quote.accepted_on||quote.confirmed_by){if(!quote.customer_snapshot?.name||!quote.issuer_snapshot?.name||quote.issuer_snapshot.id!==quote.company_id)throw new Error();}
+ }catch{fail('BACKUP_INVALID_ACCOUNTING');}}
+ const ticketLines=new Map(),ticketSources=new Map();
+ for(const line of [...data.tables.sales_ticket_lines,...data.references.sales_ticket_lines]){if(!ticketLines.has(line.document_id))ticketLines.set(line.document_id,[]);ticketLines.get(line.document_id).push(line);}
+ for(const ticket of [...data.tables.sales_tickets,...data.references.sales_tickets]){try{
+  normalizeSalesTicket({...ticket,lines:(ticketLines.get(ticket.id)||[]).sort((a,b)=>a.position-b.position)});
+  const customer=indexes.accounts.get(ticket.customer_account_id);
+  if(customer?.kind!=='subaccount'||!['430','440'].some(prefix=>customer.code.startsWith(prefix))||!['draft','confirmed','cancelled'].includes(ticket.status)||!Number.isSafeInteger(ticket.version)||ticket.version<1||ticket.status==='cancelled'&&!ticket.cancel_reason?.trim())throw new Error();
+ }catch{fail('BACKUP_INVALID_ACCOUNTING');}}
+ const seenTickets=new Set();
+ for(const link of [...data.tables.sales_ticket_delivery_notes,...data.references.sales_ticket_delivery_notes]){try{
+  const ticket=indexes.sales_tickets.get(link.ticket_id),note=indexes.sales_delivery_notes.get(link.note_id);
+  if(seenTickets.has(ticket.id)||ticket.status!=='confirmed'||ticket.customer_account_id!==note.customer_account_id||ticket.document_date>note.document_date||!Number.isSafeInteger(link.source_version)||link.source_version<1||link.source_version>=ticket.version||!/^[a-f0-9]{64}$/.test(link.source_hash))throw new Error();
+  seenTickets.add(ticket.id);if(!ticketSources.has(note.id))ticketSources.set(note.id,[]);ticketSources.get(note.id).push({ticket,position:link.position});
+ }catch{fail('BACKUP_INVALID_ACCOUNTING');}}
+ for(const [noteId,tickets]of ticketSources){try{
+  const note=indexes.sales_delivery_notes.get(noteId),ordered=tickets.sort((a,b)=>a.position-b.position);
+  if(ordered.some((source,index)=>source.position!==index+1))throw new Error();
+  const lines=ordered.flatMap(source=>ticketLines.get(source.ticket.id));
+  const expected=normalizeSalesDeliveryNote({...note,lines}).lines,actual=normalizeSalesDeliveryNote({...note,lines:(salesLines.get(noteId)||[]).sort((a,b)=>a.position-b.position)}).lines;
+  if(JSON.stringify(expected)!==JSON.stringify(actual))throw new Error();
+ }catch{fail('BACKUP_INVALID_ACCOUNTING');}}
+ const salesInvoices=new Map(),activeSalesNotes=new Set();
+ for(const link of [...data.tables.sales_delivery_note_invoices,...data.references.sales_delivery_note_invoices]){try{
+  const note=indexes.sales_delivery_notes.get(link.note_id),invoice=indexes.trade_invoices.get(link.invoice_id);
+  if(invoice.direction!=='issued'||invoice.party_account_id!==note.customer_account_id||!Number.isSafeInteger(link.source_version)||link.source_version<1||link.source_version>=note.version||!/^[a-f0-9]{64}$/.test(link.source_hash)||!Array.isArray(link.invoice_lines)||!link.invoice_lines.length||link.invoice_lines.length>40||note.status!=='confirmed'&&!(note.status==='cancelled'&&invoice.status==='void'))throw new Error();
+  if(invoice.status!=='void'){if(activeSalesNotes.has(note.id))throw new Error();activeSalesNotes.add(note.id);}
+  if(!salesInvoices.has(invoice.id))salesInvoices.set(invoice.id,[]);
+  for(const line of link.invoice_lines){const amount=purchaseLine(line);if(amount.base!==line.base||amount.tax_amount!==line.tax_amount||typeof line.invoice_description!=='string'||!line.invoice_description.trim()||line.invoice_description.length>200)throw new Error();salesInvoices.get(invoice.id).push({description:line.invoice_description,base:amount.base,tax_rate:amount.tax_rate});}
+ }catch{fail('BACKUP_INVALID_ACCOUNTING');}}
+ for(const [invoiceId,lines]of salesInvoices){try{const totals=calculateInvoice(lines),invoice=indexes.trade_invoices.get(invoiceId);if(totals.base_total!==invoice.base_total||totals.tax_total!==invoice.tax_total)throw new Error();}catch{fail('BACKUP_INVALID_ACCOUNTING');}}
  for(const row of [...data.tables.purchase_order_receipts,...data.tables.purchase_invoice_links]){try{if(purchaseNumber(row.quantity)<=0n)throw new Error();}catch{fail('BACKUP_INVALID_ACCOUNTING');}}
  for(const table of Object.keys(treasuryBackupTables))for(const row of [...data.tables[table],...data.references[table]]){
   if(!Number.isSafeInteger(row.version)||row.version<1)fail('BACKUP_INVALID_ACCOUNTING');

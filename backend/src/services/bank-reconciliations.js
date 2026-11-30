@@ -47,14 +47,7 @@ async function exercise(db, companyId, exerciseId) {
   return row;
 }
 
-export function createBankReconciliationService(pool, companyId) {
-  async function find(db, reconciliationId,lock=false) {
-      const [[row]] = await db.execute(`SELECT id,company_id,exercise_id,account_id,source_name,source_mime,source_sha256,snapshot,ledger_hash,version,created_at
-      FROM bank_reconciliations WHERE company_id=? AND id=?`+(lock?' FOR UPDATE':''), [companyId,id(reconciliationId)]);
-    if (!row) throw new HttpError(404, 'RECONCILIATION_NOT_FOUND');
-    return {...row,snapshot:parse(row.snapshot)};
-  }
-  async function rebuild(db,row){
+async function rebuildAnalysis(db,companyId,row){
     const previous=row.snapshot,period=await exercise(db,companyId,row.exercise_id);
     const [[company]]=await db.execute('SELECT id,name FROM companies WHERE id=?',[companyId]);
     const [accounts]=await db.execute('SELECT id,code,description,kind FROM accounts WHERE company_id=?',[companyId]);
@@ -78,7 +71,39 @@ export function createBankReconciliationService(pool, companyId) {
     if(snapshot.source.rows!==snapshot.source.selected_rows){const note=snapshot.review_notes.find(item=>item.title==='Otros ejercicios');if(note)note.detail='El documento abarca varios ejercicios. Este informe utiliza únicamente las fechas del ejercicio seleccionado; conserva el documento completo.';}
     return {snapshot,ledgerHash:reconciliationLedgerHash(lines),account,accounts,period};
   }
-  async function storeAnalysis(db,row,result){await db.execute('UPDATE bank_reconciliations SET snapshot=?,ledger_hash=?,version=version+1 WHERE company_id=? AND id=?',[JSON.stringify(result.snapshot),result.ledgerHash,companyId,row.id]);}
+async function storeRebuiltAnalysis(db,companyId,row,result){await db.execute('UPDATE bank_reconciliations SET snapshot=?,ledger_hash=?,version=version+1 WHERE company_id=? AND id=?',[JSON.stringify(result.snapshot),result.ledgerHash,companyId,row.id]);}
+
+// The caller holds the company lock and owns the journal deletion transaction.
+export async function refreshReconciliationsAfterEntryDeletion(db,companyId,entry){
+  const accountIds=[...new Set(entry.lines.map(line=>line.account_id))];
+  const [rows]=await db.execute(`SELECT id,exercise_id,account_id,source_name,source_mime,source_sha256,snapshot
+    FROM bank_reconciliations WHERE company_id=? AND (
+      (exercise_id=? AND account_id IN (${accountIds.map(()=>'?').join(',')}))
+      OR JSON_CONTAINS(snapshot,JSON_OBJECT('entry_id',?),'$.posted_movements')
+      OR JSON_CONTAINS(snapshot,JSON_OBJECT('entry_id',?),'$.scope.matched_movements')
+      OR JSON_CONTAINS(snapshot,JSON_OBJECT('entry_id',?),'$.work_anchor')
+    ) ORDER BY id FOR UPDATE`,[companyId,entry.exercise_id,...accountIds,entry.id,entry.id,entry.id]);
+  for(const row of rows){
+    row.snapshot=parse(row.snapshot);
+    const previous=row.snapshot;
+    if(previous.posted_movements)previous.posted_movements=previous.posted_movements.filter(item=>String(item.entry_id)!==String(entry.id));
+    const result=await rebuildAnalysis(db,companyId,row),snapshot=result.snapshot;
+    const anchorThrough=previous.work_anchor?.book_date||previous.work_anchor?.bank_date;
+    if(Object.hasOwn(previous,'work_anchor')&&(!anchorThrough||entry.entry_date<=anchorThrough||String(previous.work_anchor?.entry_id)===String(entry.id)))snapshot.work_anchor={bank_date:snapshot.scope.last_matching_date,book_date:snapshot.scope.last_matching_book_date,bank_balance:snapshot.scope.last_matching_balance,book_balance:snapshot.scope.last_matching_book_balance,difference:snapshot.scope.balance_match_difference};
+    if(previous.work_start_date&&snapshot.scope.analysis_start_date<previous.work_start_date)snapshot.work_start_date=snapshot.scope.analysis_start_date;
+    await storeRebuiltAnalysis(db,companyId,row,result);
+  }
+}
+
+export function createBankReconciliationService(pool, companyId) {
+  async function find(db, reconciliationId,lock=false) {
+      const [[row]] = await db.execute(`SELECT id,company_id,exercise_id,account_id,source_name,source_mime,source_sha256,snapshot,ledger_hash,version,created_at
+      FROM bank_reconciliations WHERE company_id=? AND id=?`+(lock?' FOR UPDATE':''), [companyId,id(reconciliationId)]);
+    if (!row) throw new HttpError(404, 'RECONCILIATION_NOT_FOUND');
+    return {...row,snapshot:parse(row.snapshot)};
+  }
+  const rebuild=(db,row)=>rebuildAnalysis(db,companyId,row);
+  const storeAnalysis=(db,row,result)=>storeRebuiltAnalysis(db,companyId,row,result);
   async function requireUnpostedMovement(db,row,movement){
     const records=(row.snapshot.posted_movements||[]).filter(item=>String(item.movement_id)===String(movement.id));
     if(!records.length)return;

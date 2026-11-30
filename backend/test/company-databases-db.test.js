@@ -22,8 +22,8 @@ test('real databases: verified split, IDs, blobs, triggers, isolated writes, HTT
  const pool=mysql.createPool(config.database),registry=createCompanyDatabases(pool,config.database);let server;
  try{
   const service=createCompanyService(pool);
-  const first=await service.createCompany({name:'Isolated One',exercise:{name:'2026',start_date:'2026-01-01',end_date:'2026-12-31'}});
-  const second=await service.createCompany({name:'Isolated Two',exercise:{name:'2026',start_date:'2026-01-01',end_date:'2026-12-31'}});
+  const first=await service.createCompany({name:'Isolated One',tax_id:'B12345674',exercise:{name:'2026',start_date:'2026-01-01',end_date:'2026-12-31'}});
+  const second=await service.createCompany({name:'Isolated Two',tax_id:'B12345682',exercise:{name:'2026',start_date:'2026-01-01',end_date:'2026-12-31'}});
   for(const company of [first,second])await pool.execute("INSERT INTO accounts(company_id,code,description,kind) VALUES (?,'400',?,'account')",[company.id,company.name+' private']);
   await pool.execute("INSERT INTO document_company_access(company_id,user_key) VALUES (?,'user')",[first.id]);
   const original=Buffer.from('original binary document\x00\xff');
@@ -79,8 +79,8 @@ test('real databases: verified split, IDs, blobs, triggers, isolated writes, HTT
   assert.ok(oneSettings);assert.ok(twoSettings);await backups.stop();
   // Fresh companies are provisioned through the same application facade.
   const facade=createCompanyDatabaseContext(pool,registry,{provision:companyId=>provisionCompanyDatabase(pool,config.database.database,companyId)});
-  const fresh=await facade.createCompany({name:'Fresh isolated',exercise:{name:'2027',start_date:'2027-01-01',end_date:'2027-12-31'}});
-  assert.equal((await registry.forCompany(fresh.id)).pool.config.connectionConfig.database,config.database.database+'_company_'+fresh.id);
+  const fresh=await facade.createCompany({name:'Fresh isolated',tax_id:'B12345690',exercise:{name:'2027',start_date:'2027-01-01',end_date:'2027-12-31'}});
+  assert.equal((await registry.forCompany(fresh.id)).pool.config.connectionConfig.database,config.database.database+'_B12345690');
   // Fiscal drafts must follow the company connection, preserving central and sibling data.
   const fiscalExercise=(await one.execute('SELECT id FROM accounting_exercises WHERE company_id=?',[first.id]))[0][0];
   const corporate=createCorporateTaxService(one,first.id),corporateQuery={exercise_id:fiscalExercise.id},corporateModel=await corporate.get(corporateQuery);
@@ -102,7 +102,7 @@ test('real databases: verified split, IDs, blobs, triggers, isolated writes, HTT
   const corporateResponse=await fetch(url+'/tax/corporate?'+new URLSearchParams(corporateQuery),{headers:fiscalHeaders});assert.equal(corporateResponse.status,200);assert.equal((await corporateResponse.json()).input.notes,'IS only in company one');
   const installmentResponse=await fetch(url+'/tax/installments?'+new URLSearchParams(installmentQuery),{headers:fiscalHeaders});assert.equal(installmentResponse.status,200);assert.equal((await installmentResponse.json()).result,'1800.00');
   // A company with no route fails closed even if its old rows still exist centrally.
-  const third=await service.createCompany({name:'Not provisioned',exercise:{name:'2026',start_date:'2026-01-01',end_date:'2026-12-31'}});
+  const third=await service.createCompany({name:'Not provisioned',tax_id:'B12345708',exercise:{name:'2026',start_date:'2026-01-01',end_date:'2026-12-31'}});
   await assert.rejects(registry.forCompany(third.id),{code:'COMPANY_DATABASE_NOT_CONFIGURED'});
  }finally{if(server)await new Promise(resolve=>server.close(resolve));await registry.end();await pool.end();}
 });

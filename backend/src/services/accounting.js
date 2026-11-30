@@ -1,3 +1,4 @@
+import {attachPersonAccount,checkPersonAccountEdit} from './person-accounts.js';
 import { parseAccountCode } from '../../../shared/account-codes.js';
 import { accountPartyType,normalizePartyProfile } from '../../../shared/account-party.js';
 import {normalizePartyPaymentProfile} from '../../../shared/party-payments.js';
@@ -23,7 +24,7 @@ export async function postJournalEntry(db,companyId,body) {
  }
  const [[last]]=await db.execute('SELECT COALESCE(MAX(number),0) AS number FROM journal_entries WHERE company_id=? AND exercise_id=?',[companyId,period.id]);
  if(last.number>=4294967295)fail('INVALID_ID');
- const number=last.number+1;
+ const number=id(Number(last.number)+1);
  const [entry]=await db.execute('INSERT INTO journal_entries(company_id,exercise_id,number,entry_date,description,request_id,request_hash) VALUES (?,?,?,?,?,?,?)',[companyId,period.id,number,data.entryDate,data.concept,data.requestId,hash]);
  for(const [index,line]of data.lines.entries())await db.execute('INSERT INTO journal_lines(company_id,entry_id,account_id,position,description,debit,credit) VALUES (?,?,?,?,?,?,?)',[companyId,entry.insertId,line.account_id,index+1,line.description,line.debit,line.credit]);
  return {id:entry.insertId,number};
@@ -72,7 +73,7 @@ export function createAccountingService(pool, companyId) {
   const [lines]=await db.execute('SELECT l.*,a.code,COALESCE(l.source_account_name,a.description) AS account_description FROM journal_lines l JOIN accounts a ON a.id=l.account_id AND a.company_id=l.company_id WHERE l.company_id=? AND l.entry_id=? ORDER BY l.position,l.id',[companyId,row.id]);
   const blocked=row.exercise_status!=='open'?'EXERCISE_CLOSED':row.status!=='posted'||row.entry_type!=='normal'||row.exercise_operation_id||row.cancelled_by_operation_id?'ENTRY_NOT_EDITABLE':null;
   const revision=createHash('sha256').update(JSON.stringify({id:row.id,exercise_id:row.exercise_id,number:row.number,date:row.entry_date,description:row.description,status:row.status,type:row.entry_type,operation:row.exercise_operation_id,cancelled:row.cancelled_by_operation_id,lines:lines.map(line=>[line.id,line.account_id,line.position,line.description,line.debit,line.credit,line.source_page,line.source_account_name,line.source_line_number])})).digest('hex');
-  const deleteBlocked=blocked||(row.linked_document?'ENTRY_LINKED_DOCUMENT':row.linked_reconciliation?'ENTRY_LINKED_RECONCILIATION':null);
+  const deleteBlocked=blocked||(row.linked_document?'ENTRY_LINKED_DOCUMENT':null);
   return {...row,lines,revision,editable:!blocked,edit_blocked_reason:blocked,deletable:!deleteBlocked,delete_blocked_reason:deleteBlocked,exercise:{id:row.exercise_id,name:row.exercise_name,start_date:row.exercise_start,end_date:row.exercise_end,status:row.exercise_status}};
  }
  return {
@@ -113,6 +114,7 @@ export function createAccountingService(pool, companyId) {
     const payment=body.payment_profile===undefined?null:paymentProfile(body.payment_profile,{code,kind});
     const sepa=body.sepa_mandate===undefined?null:mandate(body.sepa_mandate,{code,kind});
     const [result]=await db.execute('INSERT INTO accounts(company_id,code,description,kind,parent_id,party_profile,payment_profile,sepa_mandate) VALUES (?,?,?,?,?,?,?,?)',[companyId,code,text,kind,parent?.id??null,party===null?null:JSON.stringify(party),payment===null?null:JSON.stringify(payment),sepa===null?null:JSON.stringify(sepa)]);
+    if(party)await attachPersonAccount(db,companyId,result.insertId,party);
     return account(db,result.insertId);
    });
   },
@@ -123,6 +125,7 @@ export function createAccountingService(pool, companyId) {
     const row=await account(db,accountId),text=body.description===undefined?row.description:description(body.description);
     if(body.party_profile!==undefined){
      const party=profile(body.party_profile,row);
+     await checkPersonAccountEdit(db,companyId,row.id,party);
      await db.execute('UPDATE accounts SET description=?,party_profile=? WHERE company_id=? AND id=?',[text,party===null?null:JSON.stringify(party),companyId,row.id]);
     }else await db.execute('UPDATE accounts SET description=? WHERE company_id=? AND id=?',[text,companyId,row.id]);
     if(body.payment_profile!==undefined){const payment=paymentProfile(body.payment_profile,row);await db.execute('UPDATE accounts SET payment_profile=? WHERE company_id=? AND id=?',[payment===null?null:JSON.stringify(payment),companyId,row.id]);}
@@ -175,6 +178,9 @@ export function createAccountingService(pool, companyId) {
     if(String(body.confirm_number)!==String(before.number))fail('ENTRY_DELETE_CONFIRMATION');
     await db.execute('DELETE FROM journal_lines WHERE company_id=? AND entry_id=?',[companyId,target]);
     await db.execute('DELETE FROM journal_entries WHERE company_id=? AND id=?',[companyId,target]);
+    // Load only for deletion to avoid a static cycle with reconciliation posting.
+    const {refreshReconciliationsAfterEntryDeletion}=await import('./bank-reconciliations.js');
+    await refreshReconciliationsAfterEntryDeletion(db,companyId,before);
     return {id:target,number:before.number,deleted:true};
    });}catch(error){if(error.code==='ER_ROW_IS_REFERENCED_2')throw new HttpError(409,'ENTRY_LINKED_DOCUMENT');throw error;}
   },

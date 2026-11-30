@@ -4,6 +4,19 @@ import {accessError} from './access-errors.js';
 import {treasuryError} from '../locales/treasury.js';
 export const purchaseApi=(path,options={})=>api('/purchases'+path,{timeoutMs:60000,...options});
 const errors={
+ ARTICLE_INVALID_TAX:'Introdueix un IVA entre 0 i 100, amb un màxim de dos decimals.',
+ ARTICLE_CSV_INVALID:'Revisa el CSV, les cometes i la longitud dels camps. Utilitza la plantilla.',
+ ARTICLE_CSV_SIZE:'Utilitza un CSV UTF-8 de màxim 500 KB i 250 articles.',
+ ARTICLE_CSV_HEADERS:'Les capçaleres Codi, Descripció i Tipus IVA són obligatòries. Utilitza les columnes de la plantilla.',
+ ARTICLE_CSV_DUPLICATE:'El codi de l’article ja existeix o està repetit al fitxer.',
+ ARTICLE_CSV_SUPPLIER:'Indica un compte de proveïdor d’aquesta empresa i el seu codi de l’article.',
+ ARTICLE_CSV_ERRORS:'Corregeix els errors del fitxer abans d’importar.',
+ ARTICLE_IMPORT_REVIEW:'Revisa els articles, els preus i els tipus d’IVA abans d’importar.',
+ ARTICLE_IMPORT_CHANGED:'El catàleg ha canviat. Torna a comprovar el fitxer.',
+ COMPANY_DELIVERY_NOTES_DISABLED:'Activa els albarans a la fitxa de l’empresa.',
+ ARTICLE_INVALID_PRICE:'El preu ha de ser positiu o zero, amb un màxim de 6 decimals. Deixa’l buit si no està definit.',
+ ARTICLE_PRICE_CHANGED:'El preu ha canviat. Actualitza el catàleg abans de tornar-lo a modificar.',
+ DUPLICATE_RECORD:'Ja existeix aquest codi. Revisa els articles i les unitats del catàleg.',
  PURCHASE_SUPPLIER_DATA_REQUIRED:'Completa i revisa el nom i el NIF del proveïdor abans de donar-lo d’alta.',
  PURCHASE_MULTIPLE_INVOICES:'El PDF conté diverses factures que no s’han pogut separar amb seguretat. Puja cada factura per separat.',
  DATABASE_NOT_INITIALIZED:'La base de dades d’aquesta empresa no està preparada per a Compres. Cal aplicar les migracions pendents del mòdul abans de pujar factures.',

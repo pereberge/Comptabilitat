@@ -8,6 +8,9 @@ export function purchaseRouter(){
  router.post('/suppliers',async(req,res)=>{requirePermission(req.user,'accounting_write');res.status(201).json(await req.purchases.createSupplier(req.body));});
  router.post('/units',async(req,res)=>res.status(201).json(await req.purchases.createUnit(req.body)));
  router.post('/items',async(req,res)=>res.status(201).json(await req.purchases.createItem(req.body)));
+ router.post('/items/import/preview',async(req,res)=>res.json(await req.purchases.previewItemImport(req.body)));
+ router.post('/items/import',async(req,res)=>res.json(await req.purchases.importItems(req.body)));
+ router.patch('/items/:id/price',async(req,res)=>res.json(await req.purchases.updateItemPrice(req.params.id,req.body)));
  router.get('/items/:id/prices',async(req,res)=>res.json(await req.purchases.prices(req.params.id)));
  router.post('/email/attachments',(req,res,next)=>{requirePermission(req.user,'purchases_write');next();},raw({type:['application/pdf','image/jpeg','image/png','application/octet-stream'],limit:'10mb'}),async(req,res)=>{
   const header=name=>{try{return decodeURIComponent(req.get(name)||'');}catch{throw new HttpError(400,'PURCHASE_MAIL_METADATA_INVALID');}};

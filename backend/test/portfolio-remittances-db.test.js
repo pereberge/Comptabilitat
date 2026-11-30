@@ -19,7 +19,7 @@ import {cents} from '../../shared/money.js';
 const code=expected=>error=>error.code===expected;
 test('MySQL portfolio splits and bank remittances preserve money, history, scope and exported orders',{skip:process.env.TEST_MYSQL!=='1'},async t=>{
  const pool=mysql.createPool(config.database),context=createContextService(pool,config.companyId),companyIds=[],name='Remittance test '+randomUUID();
- const create=async()=>{const company=await context.createCompany({name,iban:'ES9121000418450200051332',bic:'CAIXESBBXXX',sepa_creditor_id:'DE98ZZZ09999999999',bank_initiator_id:'B12345674000',exercise:{name:'2026',start_date:'2026-01-01',end_date:'2026-12-31'}});companyIds.push(company.id);return company;};
+ const create=async()=>{const company=await context.createCompany({name,tax_id:'B'+String(90000000+companyIds.length),iban:'ES9121000418450200051332',bic:'CAIXESBBXXX',sepa_creditor_id:'DE98ZZZ09999999999',bank_initiator_id:'B12345674000',exercise:{name:'2026',start_date:'2026-01-01',end_date:'2026-12-31'}});companyIds.push(company.id);if(companyIds.length>1)await pool.execute("UPDATE company_details SET tax_id='' WHERE company_id=?",[company.id]);return company;};
  try{
   const own=await create(),foreign=await create(),accounting=createAccountingService(pool,own.id),invoices=createInvoiceService(pool,own.id),portfolio=createPortfolioService(pool,own.id),remittances=createBankRemittanceService(pool,own.id),exercise=(await context.getContext(own.id)).exercises[0];
   const terms={...emptyPartyPaymentProfile(),payment_method:'direct_debit',due_days:0,iban:'DE89370400440532013000'};

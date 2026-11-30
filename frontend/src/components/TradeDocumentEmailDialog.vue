@@ -1,0 +1,12 @@
+<script setup>
+import {onBeforeUnmount,reactive,ref} from 'vue';
+import FormDialog from './FormDialog.vue';
+import {downloadTradeDocumentEmail,tradeDocumentDeliveryError} from '../services/trade-document-delivery.js';
+import {reportDate as date} from '../services/report-format.js';
+const props=defineProps({document:{type:Object,required:true}}),emit=defineEmits(['close']);
+const busy=ref(false),error=ref(''),notice=ref(''),form=reactive({to:props.document.party_email||'',subject:(props.document.title+' '+props.document.reference+' · '+props.document.company_name).slice(0,200),message:'Hola,\n\nAdjunto '+props.document.title.toLocaleLowerCase('ca')+' '+props.document.reference+' de data '+(props.document.document_date?date(props.document.document_date):'pendent')+'.\n\nGràcies.\n'+props.document.company_name});let alive=true;
+async function prepare(){if(busy.value)return;busy.value=true;error.value='';notice.value='';try{const result=await downloadTradeDocumentEmail(props.document,form);if(alive)notice.value='Esborrany descarregat: '+result.filename+'. Obre’l al teu programa de correu, revisa el destinatari i envia’l.';}catch(cause){if(alive)error.value=tradeDocumentDeliveryError(cause);}finally{if(alive)busy.value=false;}}
+onBeforeUnmount(()=>{alive=false;});
+</script>
+<template><FormDialog title="Preparar correu del document" :busy="busy" @close="emit('close')"><p><strong>{{ document.title }} {{ document.reference }}</strong> · {{ document.party_name }}</p><p class="muted">L’esborrany .eml inclou el PDF d’aquest document. L’enviament es fa des del teu programa de correu.</p><p v-if="error" role="alert" class="notice error-notice">{{ error }}</p><p v-if="notice" role="status" class="success-note">{{ notice }}</p><form @submit.prevent="prepare"><fieldset :disabled="busy"><label>Destinatari<input v-model="form.to" name="trade_email_to" type="email" maxlength="254" autocomplete="email"></label><label>Assumpte<input v-model="form.subject" name="trade_email_subject" maxlength="200" required></label><label>Missatge<textarea v-model="form.message" name="trade_email_message" rows="6" maxlength="6000"></textarea></label></fieldset><div class="actions"><button class="button primary" :disabled="busy">{{ busy?'Preparant…':'Descarregar correu amb PDF' }}</button><button type="button" class="button" :disabled="busy" @click="emit('close')">Tancar</button></div></form></FormDialog></template>
+<style scoped>fieldset{border:0;padding:0;display:grid;gap:12px}.actions{margin-top:14px}textarea{width:100%;font:inherit}</style>

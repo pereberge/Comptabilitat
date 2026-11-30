@@ -11,6 +11,9 @@ export function requiredPermission(method,path){
  if(area==='general-tables'&&!['GET','HEAD','OPTIONS'].includes(method))return 'users_manage';
  if(normalized==='companies'&&method==='POST')return 'companies_manage';
  if(area==='purchases')return ['GET','HEAD','OPTIONS'].includes(method)?'purchases_read':parts.at(-1)==='confirm'?'purchases_confirm':'purchases_write';
+ if(area==='document-delivery'&&parts[1]==='purchase_note')return 'purchases_read';
+ if(area==='document-delivery'&&method==='POST'&&detail==='email-draft')return null;
+ if(area==='exercises'&&['delete-preview','delete'].includes(action))return 'exercise_clear';
  if(area==='entries'&&method==='DELETE')return 'entries_delete';
  if(area==='invoices'&&['delete','delete-preview'].includes(action))return 'invoice_delete';
  if(method==='POST'&&normalized==='tax/vat/settlement-preview')return null;
@@ -24,7 +27,7 @@ export function requiredPermission(method,path){
  if(area==='exercises'&&action==='operations')return 'exercise_operations';
  if(area==='data-backups'&&parts[1]==='automatic')return 'accounting_write';
  if(['data-backups','journal-import','account-import','bank-import'].includes(area))return normalized.endsWith('/discard')?null:'data_import';
- if(area==='invoices'&&action==='email-draft')return null;
+ if(['invoices','sales-quotes','document-lists'].includes(area)&&action==='email-draft')return null;
  return 'accounting_write';
 }
 export function accessControl(service){

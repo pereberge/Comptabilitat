@@ -9,6 +9,10 @@ test('party payment conditions validate method, integer bounds and normalized IB
  assert.equal(normalizePartyPaymentProfile({iban:'es91 2100 0418 4502 0005 1332'}).iban,'ES9121000418450200051332');
  for(const value of [{due_days:-1},{due_days:3651},{installments:0},{installments:61},{interval_months:0},{interval_months:13},{payment_day:32},{installments:1.5},{due_days:'30'},{payment_method:'unknown'},{iban:'ES00000000'},{unexpected:1},[]])assert.throws(()=>normalizePartyPaymentProfile(value));
 });
+test('catalog labels survive snapshots without changing legacy defaults or receipt calculation',()=>{
+ const settings={...profile({payment_method:'direct_debit',due_days:10}),payment_code:'BANK',payment_description:'Bank payment',term_code:'10D',term_description:'Ten days'};assert.deepEqual(normalizePartyPaymentProfile(settings),settings);assert.deepEqual(partyPaymentReceipts('100.01','2026-01-01',settings),[{due_date:'2026-01-11',amount:'100.01'}]);
+ for(const change of [{payment_code:'',payment_description:''},{term_code:'30D',term_description:undefined},{payment_code:'BAD CODE'},{payment_description:'Bad\nDescription'}])assert.throws(()=>normalizePartyPaymentProfile({...settings,...change}));
+});
 test('automatic receipts preserve all cents and calendar month ends, including leap years',()=>{
  assert.deepEqual(partyPaymentReceipts('100.00','2026-01-01',profile({installments:3})),[{due_date:'2026-01-31',amount:'33.33'},{due_date:'2026-02-28',amount:'33.33'},{due_date:'2026-03-31',amount:'33.34'}]);
  assert.deepEqual(partyPaymentReceipts('100','2024-01-31',profile({due_days:0,installments:3,payment_day:31})).map(row=>row.due_date),['2024-01-31','2024-02-29','2024-03-31']);

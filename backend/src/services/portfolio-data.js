@@ -18,7 +18,7 @@ export async function receiptRows(db,companyId,query={}){
  if(search){where+=' AND (LOCATE(?,i.reference)>0 OR LOCATE(?,i.party_name)>0 OR LOCATE(?,i.party_tax_id)>0)';params.push(search,search,search);}
  if(query.status&&!['all','open','pending','partial','settled','overdue','void'].includes(query.status))fail('INVALID_PORTFOLIO_FILTER');
  const [rows]=await db.execute(`SELECT r.*,i.exercise_id,i.direction,i.reference,i.invoice_date,i.posting_date,j.entry_date AS invoice_entry_date,i.party_name,i.party_tax_id,i.party_address,i.party_account_id,i.status AS invoice_status,i.entry_id AS invoice_entry_id,e.name AS exercise_name,
-   (SELECT m.id FROM bank_remittances m WHERE m.company_id=r.company_id AND m.status='prepared' AND JSON_CONTAINS(m.receipt_ids,CAST(r.id AS JSON)) LIMIT 1) AS remittance_id,
+   (SELECT m.id FROM bank_remittances m WHERE m.company_id=r.company_id AND m.status='prepared' AND JSON_CONTAINS(m.receipt_ids,JSON_ARRAY(r.id)) LIMIT 1) AS remittance_id,
    COALESCE(p.paid_amount,0.00) AS paid_amount,r.amount-COALESCE(p.paid_amount,0.00) AS remaining_amount,p.last_payment_date
    FROM portfolio_receipts r JOIN trade_invoices i ON i.id=r.invoice_id AND i.company_id=r.company_id
    LEFT JOIN journal_entries j ON j.company_id=i.company_id AND j.id=i.entry_id

@@ -1,0 +1,23 @@
+CREATE TABLE invoice_email_deliveries (
+ id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+ company_id INT UNSIGNED NOT NULL,
+ invoice_id INT UNSIGNED NOT NULL,
+ send_number INT UNSIGNED NOT NULL,
+ is_copy TINYINT UNSIGNED NOT NULL,
+ recipient VARCHAR(254) NOT NULL,
+ subject VARCHAR(200) NOT NULL,
+ message TEXT NOT NULL,
+ source ENUM('generated','original') NOT NULL,
+ sent_at DATETIME(6) NOT NULL,
+ actor VARCHAR(60) NOT NULL,
+ request_id CHAR(36) CHARACTER SET ascii NOT NULL,
+ request_hash CHAR(64) CHARACTER SET ascii NOT NULL,
+ eml_filename VARCHAR(180) NOT NULL,
+ eml_sha256 CHAR(64) CHARACTER SET ascii NOT NULL,
+ eml_content LONGBLOB NOT NULL,
+ UNIQUE KEY uq_invoice_email_scope (company_id,id),
+ UNIQUE KEY uq_invoice_email_request (company_id,request_id),
+ UNIQUE KEY uq_invoice_email_number (company_id,invoice_id,send_number),
+ FOREIGN KEY (company_id,invoice_id) REFERENCES trade_invoices(company_id,id) ON DELETE CASCADE,
+ CONSTRAINT chk_invoice_email_copy CHECK ((send_number=1 AND is_copy=0) OR (send_number>1 AND is_copy=1))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci

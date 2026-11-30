@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {randomUUID,createHash} from 'node:crypto';
+import {randomUUID} from 'node:crypto';
 import mysql from 'mysql2/promise';
 import {config} from '../src/config.js';
 import {createCompanyService} from '../src/services/companies.js';
@@ -11,13 +11,15 @@ import {createContextService} from '../src/services/context.js';
 import {companyScope} from '../src/middleware/company-scope.js';
 import {accessControl} from '../src/middleware/access.js';
 import {createApp} from '../src/app.js';
+import {createBankImportService} from '../src/services/bank-import.js';
+import {createBankReconciliationService} from '../src/services/bank-reconciliations.js';
 const error=code=>cause=>cause.code===code;
 
 test('MySQL entry deletion: explicit confirmation, permissions, linked documents, rollback and ledger update',{skip:process.env.TEST_MYSQL!=='1'},async t=>{
  const pool=mysql.createPool(config.database),ids=[];let server;
  try{
-  const companies=createCompanyService(pool),company=await companies.createCompany({name:'Delete entries '+randomUUID(),exercise:{name:'2026',start_date:'2026-01-01',end_date:'2026-12-31'}});ids.push(company.id);
-  const foreign=await companies.createCompany({name:'Foreign delete '+randomUUID(),exercise:{name:'2026',start_date:'2026-01-01',end_date:'2026-12-31'}});ids.push(foreign.id);
+  const companies=createCompanyService(pool),company=await companies.createCompany({name:'Delete entries '+randomUUID(),tax_id:'B12345674',exercise:{name:'2026',start_date:'2026-01-01',end_date:'2026-12-31'}});ids.push(company.id);
+  const foreign=await companies.createCompany({name:'Foreign delete '+randomUUID(),tax_id:'B12345682',exercise:{name:'2026',start_date:'2026-01-01',end_date:'2026-12-31'}});ids.push(foreign.id);
   const [[year]]=await pool.execute('SELECT id FROM accounting_exercises WHERE company_id=?',[company.id]);
   const service=createAccountingService(pool,company.id),reports=createReportService(pool,company.id);
   const bank=await service.createAccount({code:'5720.0001',description:'Test bank'}),expense=await service.createAccount({code:'6260.0001',description:'Test expense'});
@@ -48,13 +50,23 @@ test('MySQL entry deletion: explicit confirmation, permissions, linked documents
    await pool.query(`CREATE TRIGGER ${trigger} BEFORE DELETE ON journal_entries FOR EACH ROW BEGIN IF OLD.company_id=${company.id} THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Test rollback'; END IF; END`);
    try{await assert.rejects(service.removeEntry(entry.id,body(entry)));assert.equal((await service.getEntry(entry.id)).lines.length,2);}finally{await pool.query('DROP TRIGGER '+trigger);}
   });
-  await t.test('invoice journals and reconciliation links are protected',async()=>{
+  await t.test('invoice journals remain protected',async()=>{
    const invoice=await createInvoiceService(pool,company.id).create({exercise_id:year.id,direction:'received',reference:randomUUID(),invoice_date:'2026-01-02',party:{name:'Supplier'},request_id:randomUUID(),payment_method:'transfer',lines:[{description:'Test',base:'10.00',tax_rate:'0'}],receipts:[{due_date:'2026-01-03',amount:'10.00'}]});
    const linked=await service.getEntry(invoice.entry_id);assert.equal(linked.deletable,false);assert.equal(linked.delete_blocked_reason,'ENTRY_LINKED_DOCUMENT');await assert.rejects(service.removeEntry(linked.id,body(linked)),error('ENTRY_LINKED_DOCUMENT'));
-   const source=Buffer.from('Test archive'),snapshot={posted_movements:[{entry_id:entry.id}],scope:{matched_movements:[]}};
-   const [saved]=await pool.execute('INSERT INTO bank_reconciliations(company_id,exercise_id,account_id,source_name,source_sha256,source_pdf,snapshot,ledger_hash) VALUES (?,?,?,?,?,?,?,?)',[company.id,year.id,bank.id,'test.pdf',createHash('sha256').update(source).digest('hex'),source,JSON.stringify(snapshot),'0'.repeat(64)]);
-   const reconciled=await service.getEntry(entry.id);assert.equal(reconciled.deletable,false);assert.equal(reconciled.delete_blocked_reason,'ENTRY_LINKED_RECONCILIATION');await assert.rejects(service.removeEntry(entry.id,body(reconciled)),error('ENTRY_LINKED_RECONCILIATION'));
-   await pool.execute('DELETE FROM bank_reconciliations WHERE company_id=? AND id=?',[company.id,saved.insertId]);
+  });
+  await t.test('deleting an entry used as the balance anchor preserves the extract and reopens the movement',async()=>{
+   const imports=createBankImportService(pool,company.id),reconciliations=createBankReconciliationService(pool,company.id);
+   const source=Buffer.from('Fecha;Concepto;Importe;Saldo\n02/01/2026;Manual delete test;-10,00;-10,00\n03/01/2026;Pending;-20,00;-30,00');
+   const preview=await imports.preview(source,year.id,'delete.csv','text/csv');await imports.analyze({token:preview.token,account_id:bank.id,replace_current:true});
+   const saved=await imports.commit({token:preview.token});await imports.discard({token:preview.token});
+   const before=await reconciliations.get(saved.id);assert.equal(before.snapshot.work_anchor.bank_date,'2026-01-02');
+   entry=await service.getEntry(entry.id);assert.equal(entry.deletable,true);assert.equal(entry.delete_blocked_reason,null);
+   await service.removeEntry(entry.id,body(entry));await assert.rejects(service.getEntry(entry.id),error('ENTRY_NOT_FOUND'));
+   const after=await reconciliations.get(saved.id);assert.equal(after.version,before.version+1);assert.equal(after.current.ledger_changed,false);
+   assert.deepEqual(after.snapshot.bank_rows,before.snapshot.bank_rows);assert.deepEqual(after.snapshot.scope.bank_pending.map(row=>row.id),[1,2]);
+   assert.equal(after.snapshot.work_anchor.bank_date,null);assert.equal(after.snapshot.work_start_date,'2026-01-02');assert.equal(after.snapshot.scope.last_book_entry,null);
+   const [[archive]]=await pool.execute('SELECT source_pdf FROM bank_reconciliations WHERE company_id=? AND id=?',[company.id,saved.id]);assert.deepEqual(archive.source_pdf,source);
+   created=await create();entry=await service.getEntry(created.id);
   });
   await t.test('closed exercises prevent deletion',async()=>{
    await pool.execute("UPDATE accounting_exercises SET status='closed',is_default=0 WHERE company_id=? AND id=?",[company.id,year.id]);

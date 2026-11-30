@@ -1,3 +1,4 @@
+import {attachPersonAccount} from './person-accounts.js';
 import { randomUUID } from 'node:crypto';
 import { ensureAccount } from './account-hierarchy.js';
 import { nextSubaccountCode } from './subaccounts.js';
@@ -30,7 +31,7 @@ export async function partyAccount(db,companyId,settings,data){
  }
  const parent=await ensureAccount(db,companyId,data.party_parent),code=await nextSubaccountCode(db,companyId,parent,settings.subaccount_length);
  const profile=normalizePartyProfile(data.party);
- const [created]=await db.execute("INSERT INTO accounts(company_id,code,description,kind,parent_id,party_profile) VALUES (?,?,?,'subaccount',?,?)",[companyId,code,data.party.name,parent.id,JSON.stringify(profile)]);return {id:created.insertId,party_profile:profile};
+ const [created]=await db.execute("INSERT INTO accounts(company_id,code,description,kind,parent_id,party_profile) VALUES (?,?,?,'subaccount',?,?)",[companyId,code,data.party.name,parent.id,JSON.stringify(profile)]);await attachPersonAccount(db,companyId,created.insertId,profile);return {id:created.insertId,party_profile:profile};
 }
 export async function reverseJournal(db,companyId,entryId,exerciseId,day,concept){
  const [lines]=await db.execute('SELECT account_id,description,debit,credit FROM journal_lines WHERE company_id=? AND entry_id=? ORDER BY position',[companyId,entryId]);

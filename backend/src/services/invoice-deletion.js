@@ -4,6 +4,7 @@ import { hash,requestId } from './invoice-validation.js';
 import { lockCompany } from './subaccounts.js';
 import { withTransaction } from '../db/transaction.js';
 import {purchaseAccountingLink} from './purchase-accounting-link.js';
+import {salesInvoiceNotes} from './sales-delivery-links.js';
 
 const json=value=>typeof value==='string'?JSON.parse(value):value;
 const conflict=code=>{throw new HttpError(409,code);};
@@ -13,6 +14,7 @@ export function createInvoiceDeletionService(pool,companyId){
  async function state(db,invoiceId){
   const [[invoice]]=await db.execute('SELECT * FROM trade_invoices WHERE company_id=? AND id=?',[companyId,id(invoiceId)]);
   if(!invoice)throw new HttpError(404,'INVOICE_NOT_FOUND');
+  const [emailDeliveries]=await db.execute('SELECT id,company_id,invoice_id,send_number,is_copy,recipient,subject,source,sent_at,actor,request_id,request_hash,eml_filename,eml_sha256 FROM invoice_email_deliveries WHERE company_id=? AND invoice_id=? ORDER BY send_number',[companyId,invoice.id]);
   const [lines]=await db.execute('SELECT * FROM trade_invoice_lines WHERE company_id=? AND invoice_id=? ORDER BY id',[companyId,invoice.id]);
   const [receipts]=await db.execute('SELECT * FROM portfolio_receipts WHERE company_id=? AND invoice_id=? ORDER BY id',[companyId,invoice.id]);
   const [settlements]=await db.execute(`SELECT s.* FROM portfolio_settlements s JOIN portfolio_receipts r ON r.company_id=s.company_id AND r.id=s.receipt_id WHERE s.company_id=? AND r.invoice_id=? ORDER BY s.id`,[companyId,invoice.id]);
@@ -25,6 +27,7 @@ export function createInvoiceDeletionService(pool,companyId){
   const [[company]]=await db.execute('SELECT id,name FROM companies WHERE id=?',[companyId]);
   const blockers=[];
   if(await purchaseAccountingLink(db,companyId,invoice.id))blockers.push({code:'purchase_document',message:'La factura está vinculada a documentos de compra. Conserva sus vínculos y utiliza la anulación de factura.'});
+  if((await salesInvoiceNotes(db,companyId,invoice.id)).length)blockers.push({code:'sales_delivery_note',message:'La factura está vinculada a albaranes de venta. Utiliza la anulación para conservar su trazabilidad.'});
   const [[remittance]]=await db.execute("SELECT m.id FROM bank_remittances m JOIN portfolio_receipts r ON r.company_id=m.company_id AND JSON_CONTAINS(m.receipt_ids,CAST(r.id AS JSON)) WHERE m.company_id=? AND m.status='prepared' AND r.invoice_id=? LIMIT 1",[companyId,invoice.id]);
   if(remittance)blockers.push({code:'bank_remittance',message:'Cancela primero la remesa bancaria '+remittance.id+' que contiene recibos de esta factura.'});
   try{const [[linked]]=await db.execute('SELECT p.id FROM treasury_plans p JOIN portfolio_receipts r ON r.company_id=p.company_id AND r.id=p.linked_receipt_id WHERE p.company_id=? AND r.invoice_id=? LIMIT 1',[companyId,invoice.id]);if(linked)blockers.push({code:'treasury_plan',message:'Retira primero el vínculo de la previsión de tesorería '+linked.id+' antes de borrar esta factura.'});}catch(error){if(error.code!=='ER_NO_SUCH_TABLE')throw error;}
@@ -46,6 +49,7 @@ export function createInvoiceDeletionService(pool,companyId){
    {table:'portfolio_settlements',rows:settlements},
    {table:'portfolio_receipts',rows:receipts},
    {table:'trade_invoice_lines',rows:lines},
+   ...(emailDeliveries.length?[{table:'invoice_email_deliveries',rows:emailDeliveries}]:[]),
    {table:'trade_invoices',rows:[invoice]},
    {table:'journal_lines',rows:journalLines},
    {table:'journal_entries',rows:entries},

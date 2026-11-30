@@ -8,6 +8,7 @@ import {evolution as e} from '../locales/company-evolution.js';
 import {reportMoney as money,reportDate as date} from '../services/report-format.js';
 import {companyTheme} from '../services/company-theme.js';
 import EvolutionChart from '../components/EvolutionChart.vue';
+import EvolutionBalanceReview from '../components/EvolutionBalanceReview.vue';
 const {user}=useAccess(),result=ref(null),loading=ref(false),error=ref(''),metric=ref('net_equity');
 const {company:selectedCompany}=useContext();
 const visibleCompanies=computed(()=>result.value?.companies.filter(company=>String(company.id)===String(selectedCompany.value?.id))||[]);
@@ -34,7 +35,7 @@ onBeforeUnmount(()=>generation++);
     <header><h2 :id="'evolution-company-'+company.id">{{ company.name }}</h2><span>{{ company.years.length }} {{ e.exercise.toLocaleLowerCase('es') }}s</span></header>
     <EvolutionChart :years="company.years" :metric="metric" :label="metricLabel" :color="companyTheme(company.id)['--primary']" />
     <div class="table-wrap"><table><thead><tr><th scope="col">{{ e.exercise }}</th><th scope="col">{{ e.cutoff }}</th><th scope="col" class="amount">{{ e.netEquity }}</th><th scope="col" class="amount">{{ e.profit }}</th><th scope="col">{{ e.status }}</th></tr></thead><tbody>
-     <tr v-for="year in company.years" :key="year.exercise_id" :data-exercise-id="year.exercise_id"><th scope="row">{{ year.name }}</th><td>{{ date(year.cutoff) }}</td><td class="amount">{{ year.net_equity===null?'—':money(year.net_equity)+' €' }}</td><td class="amount" :class="{'evolution-loss':year.profit?.startsWith('-')}">{{ year.profit===null?'—':money(year.profit)+' €' }}</td><td><span v-if="!year.has_activity" class="muted">{{ e.noActivity }}</span><template v-else><span>{{ year.partial?e.partial:year.status==='closed'?e.closed:e.open }}</span><span v-if="year.needs_review" class="evolution-review"> · {{ e.review }}</span></template></td></tr>
+     <tr v-for="year in company.years" :key="year.exercise_id" :data-exercise-id="year.exercise_id"><th scope="row">{{ year.name }}</th><td>{{ date(year.cutoff) }}</td><td class="amount">{{ year.net_equity===null?'—':money(year.net_equity)+' €' }}</td><td class="amount" :class="{'evolution-loss':year.profit?.startsWith('-')}">{{ year.profit===null?'—':money(year.profit)+' €' }}</td><td><span v-if="!year.has_activity" class="muted">{{ e.noActivity }}</span><template v-else><span>{{ year.partial?e.partial:year.status==='closed'?e.closed:e.open }}</span><EvolutionBalanceReview v-if="year.needs_review" :review="year.balance_review" :year="year.name" /></template></td></tr>
      <tr v-if="!company.years.length"><td colspan="5" class="empty-cell">{{ e.noYears }}</td></tr>
     </tbody></table></div>
    </section>

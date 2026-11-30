@@ -17,7 +17,17 @@ const scope=relative(resolve(root,'.local-backups'),dataDirectory);
 assert.ok(scope&&!scope.startsWith('..')&&!isAbsolute(scope),'Unsafe isolated data directory');
 const database='purchase_validation',password=randomBytes(32).toString('hex');
 const bankValidation=process.argv.includes('--bank-reconciliation');
-const treasuryValidation=process.argv.includes('--treasury'),batchValidation=process.argv.includes('--purchase-batch'),suiteName=treasuryValidation?'treasury':batchValidation?'purchase invoice batches':bankValidation?'bank reconciliation':'purchase/OCR';
+const entryDeletionValidation=process.argv.includes('--entry-deletion');
+const invoiceSentValidation=process.argv.includes('--invoice-sent');
+const documentDeliveryValidation=process.argv.includes('--document-delivery');
+const referenceIntegration=process.argv.includes('--reference-integration');
+const generalTablesValidation=process.argv.includes('--general-tables');
+const quotesValidation=process.argv.includes('--sales-quotes');
+const peopleValidation=process.argv.includes('--people');
+const ticketsValidation=process.argv.includes('--sales-tickets');
+const articlesValidation=process.argv.includes('--articles');
+const salesDeliveryValidation=process.argv.includes('--sales-delivery-notes');
+const treasuryValidation=process.argv.includes('--treasury'),batchValidation=process.argv.includes('--purchase-batch'),suiteName=invoiceSentValidation?'invoice sent tracking':documentDeliveryValidation?'individual document delivery':referenceIntegration?'reference integration':generalTablesValidation?'general tables':quotesValidation?'sales quotes':peopleValidation?'people':ticketsValidation?'sales tickets':articlesValidation?'articles':salesDeliveryValidation?'sales delivery notes':entryDeletionValidation?'journal deletion':treasuryValidation?'treasury':batchValidation?'purchase invoice batches':bankValidation?'bank reconciliation':'purchase/OCR';
 let daemon,admin,port,childEnv;
 const report={synthetic_only:true,production_access:false,data_directory:dataDirectory,tests_passed:false,stopped:false};
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -61,7 +71,7 @@ try{
  admin=await mysql.createConnection({host:'127.0.0.1',port,user:'root',password,database});
  const [migrations]=await admin.query('SELECT name FROM schema_migrations ORDER BY name');report.migrations=migrations.map(row=>row.name);await admin.end();admin=null;
  console.log('Running '+suiteName+' integration tests with synthetic companies');
- await run(process.execPath,['--test','--test-concurrency=1',...(treasuryValidation?['backend/test/treasury-planning-db.test.js']:batchValidation?['backend/test/purchase-ocr-db.test.js','backend/test/purchase-batch-db.test.js']:bankValidation?['backend/test/reconciliation-matches-db.test.js','backend/test/reconciliation-invoice-flow-db.test.js']:['backend/test/purchases-db.test.js','backend/test/purchase-ocr-db.test.js'])],{env:childEnv,log:'tests.log'});
+ await run(process.execPath,['--test','--test-concurrency=1',...(invoiceSentValidation?['backend/test/invoice-email-history-db.test.js']:documentDeliveryValidation?['backend/test/trade-document-delivery-db.test.js']:referenceIntegration?['backend/test/general-catalogs.test.js','backend/test/people-db.test.js','backend/test/party-payments-db.test.js','backend/test/portfolio-remittances-db.test.js']:generalTablesValidation?['backend/test/general-catalogs.test.js','backend/test/general-banks.test.js']:quotesValidation?['backend/test/sales-quotes-db.test.js']:peopleValidation?['backend/test/people-db.test.js']:ticketsValidation?['backend/test/sales-tickets-db.test.js','backend/test/sales-delivery-notes-db.test.js']:articlesValidation?['backend/test/articles-db.test.js']:salesDeliveryValidation?['backend/test/sales-delivery-notes-db.test.js','backend/test/sales-delivery-invoicing-db.test.js']:entryDeletionValidation?['backend/test/entry-delete-db.test.js','backend/test/reconciliation-direct-db.test.js']:treasuryValidation?['backend/test/treasury-planning-db.test.js']:batchValidation?['backend/test/purchase-ocr-db.test.js','backend/test/purchase-batch-db.test.js']:bankValidation?['backend/test/reconciliation-matches-db.test.js','backend/test/reconciliation-invoice-flow-db.test.js']:['backend/test/purchases-db.test.js','backend/test/purchase-ocr-db.test.js'])],{env:childEnv,log:'tests.log'});
  report.tests_passed=true;
 }catch(error){report.error=error.code||error.message;console.error(report.error);process.exitCode=1;}
 finally{

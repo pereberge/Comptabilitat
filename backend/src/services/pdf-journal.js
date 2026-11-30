@@ -83,7 +83,8 @@ export function parseJournalPages(pages) {
         const expected = pair(event.item);
         if (current.debit !== current.credit) invalid('UNBALANCED_ENTRY');
         if (expected.debit !== current.debit || expected.credit !== current.credit) invalid('ENTRY_TOTAL_MISMATCH');
-        if (current.lines.length < 2) invalid('INVALID_ENTRY');
+        // Preserve genuine single-line zero entries, as in the other journal adapters.
+        if (!current.lines.length || (current.lines.length === 1 && (current.lines[0].debit !== '0.00' || current.lines[0].credit !== '0.00'))) invalid('INVALID_ENTRY');
         const concept = current.description.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
         current.entry_type = concept.startsWith('ASIENTO DE APERTURA') ? 'opening'
           : concept.startsWith('ASIENTO DE CIERRE') ? 'closing' : concept.startsWith('ASIENTO DE REGULARIZACION') ? 'regularization' : 'normal';
@@ -98,12 +99,12 @@ export function parseJournalPages(pages) {
       const name = row.filter(item => item.x >= codeHeader.x + 40 && item.x < conceptHeader.x - 50).map(item => item.text).join(' ');
       const description = row.filter(item => item.x >= conceptHeader.x - 50 && item.x < debitHeader.x - 30).map(item => item.text).join(' ');
       const number = Number(numberItem?.text), entryDate = sourceDate(event.item.text);
-      if (!numberItem || !Number.isSafeInteger(number) || number < 0 || number > 4294967295 || !codeItem || !name || !description || name.length > 200 || description.length > 200) invalid('INVALID_ROW');
+      if (!numberItem || !Number.isSafeInteger(number) || number < 0 || number > 4294967295 || !codeItem || !name || name.length > 200 || description.length > 200) invalid('INVALID_ROW');
       if (entryDate < startDate || entryDate > endDate) invalid('DATE_OUTSIDE_RANGE');
       if (current && (current.number !== number || current.entry_date !== entryDate)) invalid('MISSING_ENTRY_TOTAL');
       if (!current) {
         if (numbers.has(number)) invalid('DUPLICATE_NUMBER');
-        current = { number, entry_date: entryDate, description, lines: [], debit: 0n, credit: 0n };
+        current = { number, entry_date: entryDate, description: description || 'Asiento '+number, lines: [], debit: 0n, credit: 0n };
       }
       let debit = 0n, credit = 0n, debitSeen = false, creditSeen = false;
       for (const amount of amountItems.filter(item => Math.abs(item.y - event.item.y) < 1.5)) {

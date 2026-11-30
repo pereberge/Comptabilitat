@@ -1,3 +1,4 @@
+import {normalizePartyProfile as normalizeSharedPersonProfile} from '../../../shared/account-party.js';
 import { fiscalArchive,validateFiscalArchive,restoreFiscalArchive } from './verifactu.js';
 import { randomUUID } from 'node:crypto';
 import { createExerciseClearService } from './exercise-clear.js';
@@ -39,7 +40,7 @@ function filter(table,exerciseId){
  if(table==='accounting_exercises')return {sql:'r.id'+clause,params:ids};
  if(table==='journal_lines')return {sql:'r.entry_id IN (SELECT id FROM journal_entries WHERE company_id=r.company_id AND exercise_id'+clause+')',params:ids};
  if(table==='farm_cost_lines')return {sql:'r.invoice_id IN (SELECT id FROM farm_invoices WHERE company_id=r.company_id AND exercise_id'+clause+')',params:ids};
- if(['trade_invoice_lines','portfolio_receipts'].includes(table))return {sql:'r.invoice_id IN (SELECT id FROM trade_invoices WHERE company_id=r.company_id AND exercise_id'+clause+')',params:ids};
+ if(['trade_invoice_lines','portfolio_receipts','invoice_email_deliveries'].includes(table))return {sql:'r.invoice_id IN (SELECT id FROM trade_invoices WHERE company_id=r.company_id AND exercise_id'+clause+')',params:ids};
  return {sql:'r.exercise_id'+clause,params:ids};
 }
 async function metadata(db){
@@ -158,6 +159,15 @@ export function createDataBackupService(pool,companyId){
    const currentParent=found.parent_id==null?null:accounts.find(row=>row.id===found.parent_id)?.code;
    if(found.kind!==account.kind||parent!==currentParent)add('account','La estructura de la cuenta '+account.code+' es diferente en la empresa de destino.');
   }
+  if(data.tables.people.length){let existingPeople=[];try{[existingPeople]=await db.execute('SELECT request_id,tax_key FROM people WHERE company_id=?',[companyId]);}catch(error){if(error.code!=='ER_NO_SUCH_TABLE')throw error;}for(const person of data.tables.people)if(person.tax_key&&existingPeople.some(existing=>existing.tax_key===person.tax_key&&existing.request_id!==person.request_id))add('people','Ya existe una ficha de persona con el mismo NIF y otra identidad. Revisa las personas antes de restaurar.');}
+  for(const link of data.tables.person_accounts){
+   const sourceAccount=sourceAccounts.get(link.account_id),existing=sourceAccount?byCode.get(sourceAccount.code):null,person=[...data.tables.people,...data.references.people].find(row=>row.id===link.person_id);
+   if(existing&&person){try{const current=typeof existing.party_profile==='string'?JSON.parse(existing.party_profile):existing.party_profile;if(JSON.stringify(normalizeSharedPersonProfile(current))!==JSON.stringify(normalizeSharedPersonProfile(person.profile)))throw new Error();}catch{add('person_profile','Las cuentas vinculadas a una persona tienen datos fiscales diferentes en el destino. Revisa sus fichas antes de restaurar.');}}
+  }
+  if(data.tables.sales_quotes.length){
+   let existingQuotes=[];try{[existingQuotes]=await db.execute('SELECT request_id,reference,version,status,document_date,valid_until,accepted_on FROM sales_quotes WHERE company_id=?',[companyId]);}catch(error){if(error.code!=='ER_NO_SUCH_TABLE')throw error;}
+   for(const quote of data.tables.sales_quotes){const found=existingQuotes.find(row=>row.request_id===quote.request_id||row.reference===quote.reference);if(found&&(found.request_id!==quote.request_id||['reference','version','status','document_date','valid_until','accepted_on'].some(field=>(found[field]??null)!==(quote[field]??null))))add('quote','El presupuesto '+quote.reference+' ya existe con otros datos o estado. Revisa los presupuestos antes de restaurar.');}
+  }
   const affectedIds=data.tables.accounting_exercises.map(row=>maps.accounting_exercises.get(row.id)).filter(Boolean),existingCounts={};
   for(const table of TABLE_ORDER){
    if(SHARED.has(table)||table==='accounting_exercises')continue;
@@ -246,6 +256,7 @@ export function createDataBackupService(pool,companyId){
     const {maps}=target,pending=[];
     const source=data.tables.companies[0];
     if(!target.maps.accounts.size)await db.execute('UPDATE companies SET subaccount_length=? WHERE id=?',[source.subaccount_length,companyId]);
+    if(!target.maps.accounts.size&&source.delivery_notes_enabled!==undefined&&source.sales_tickets_enabled!==undefined)await db.execute('UPDATE companies SET delivery_notes_enabled=?,sales_tickets_enabled=? WHERE id=?',[source.delivery_notes_enabled,source.sales_tickets_enabled,companyId]);
     if(!target.maps.accounts.size&&source.business_format!==undefined)await db.execute('UPDATE companies SET business_format=? WHERE id=?',[source.business_format,companyId]);
     for(const period of data.tables.accounting_exercises){
      if(maps.accounting_exercises.has(period.id))continue;
@@ -276,7 +287,7 @@ export function createDataBackupService(pool,companyId){
      }
     }
     for(const {table,row,newId}of pending){
-     if(table==='management_audit_events'&&row.entity_id!=null){const entityTable={orders:'purchase_orders',receipts:'purchase_receipts',invoices:'purchase_invoices',unit:'purchase_units',item:'purchase_items',supplier_account:'accounts',treasury_plan:'treasury_plans',treasury_receipt:'portfolio_receipts'}[row.entity_type];if(entityTable&&maps[entityTable].has(row.entity_id))await db.execute('UPDATE management_audit_events SET entity_id=? WHERE company_id=? AND id=?',[maps[entityTable].get(row.entity_id),companyId,newId]);}
+     if(table==='management_audit_events'&&row.entity_id!=null){const entityTable={sales_quote:'sales_quotes',person:'people',orders:'purchase_orders',receipts:'purchase_receipts',invoices:'purchase_invoices',sales_delivery_note:'sales_delivery_notes',sales_ticket:'sales_tickets',unit:'purchase_units',item:'purchase_items',supplier_account:'accounts',treasury_plan:'treasury_plans',treasury_receipt:'portfolio_receipts'}[row.entity_type];if(entityTable&&maps[entityTable].has(row.entity_id))await db.execute('UPDATE management_audit_events SET entity_id=? WHERE company_id=? AND id=?',[maps[entityTable].get(row.entity_id),companyId,newId]);}
      if(table==='bank_remittances'){
       const receiptIds=row.receipt_ids.map(value=>maps.portfolio_receipts.get(value)).filter(Boolean),complete=receiptIds.length===row.receipt_ids.length;
       await db.execute('UPDATE bank_remittances SET receipt_ids=?,snapshot=?,status=? WHERE company_id=? AND id=?',[JSON.stringify(receiptIds),JSON.stringify(remapJson(row.snapshot,maps)),complete?row.status:'archived',companyId,newId]);
@@ -284,7 +295,7 @@ export function createDataBackupService(pool,companyId){
      }
      const columns=meta[table].filter(column=>column.Type==='json'&&row[column.Field]!=null);
      if(!columns.length)continue;
-     const values=columns.map(column=>{const value=remapJson(row[column.Field],maps,table==='management_audit_events'?({supplier_account:'accounts',treasury_plan:'treasury_plans',treasury_receipt:'treasury_receipt_accounts'}[row.entity_type]||''):table==='trade_invoices'?'company':column.Field==='result'&&table==='exercise_operations'&&row.kind==='create_exercise'?'exercise':'');return JSON.stringify(table==='document_extraction_jobs'&&column.Field==='result'?remapPurchaseProposals(value,maps.purchase_invoices):value);});
+     const values=columns.map(column=>{const value=remapJson(row[column.Field],maps,table==='management_audit_events'?({sales_quote:'sales_quotes',person:'people',supplier_account:'accounts',sales_delivery_note:'sales_delivery_notes',sales_ticket:'sales_tickets',treasury_plan:'treasury_plans',treasury_receipt:'treasury_receipt_accounts'}[row.entity_type]||''):table==='trade_invoices'||table==='sales_quotes'&&column.Field==='issuer_snapshot'?'company':column.Field==='result'&&table==='exercise_operations'&&row.kind==='create_exercise'?'exercise':'');return JSON.stringify(table==='document_extraction_jobs'&&column.Field==='result'?remapPurchaseProposals(value,maps.purchase_invoices):value);});
      const timestamps=meta[table].filter(column=>column.Field==='updated_at');
      await db.execute('UPDATE '+table+' SET '+[...columns.map(column=>column.Field+'=?'),...timestamps.map(column=>column.Field+'=?')].join(',')+' WHERE company_id=? AND id=?',[...values,...timestamps.map(column=>row[column.Field]),companyId,newId]);
     }
@@ -314,15 +325,16 @@ export function createDataBackupService(pool,companyId){
   },
  };
 }
-const jsonIds={company_id:'companies',exercise_id:'accounting_exercises',source_exercise_id:'accounting_exercises',entry_id:'journal_entries',void_entry_id:'journal_entries',reversal_entry_id:'journal_entries',last_matching_entry_id:'journal_entries',operation_id:'exercise_operations',exercise_operation_id:'exercise_operations',cancelled_by_operation_id:'exercise_operations',import_id:'journal_imports',invoice_id:'trade_invoices',receipt_id:'portfolio_receipts',linked_receipt_id:'portfolio_receipts',settlement_id:'portfolio_settlements',account_id:'accounts',parent_id:'accounts',party_account_id:'accounts',offset_account_id:'accounts',vat_account_id:'accounts',withholding_account_id:'accounts',bank_account_id:'accounts',result_account_id:'accounts'};
+const jsonIds={person_id:'people',anchor_account_id:'accounts',company_id:'companies',exercise_id:'accounting_exercises',source_exercise_id:'accounting_exercises',entry_id:'journal_entries',void_entry_id:'journal_entries',reversal_entry_id:'journal_entries',last_matching_entry_id:'journal_entries',operation_id:'exercise_operations',exercise_operation_id:'exercise_operations',cancelled_by_operation_id:'exercise_operations',import_id:'journal_imports',invoice_id:'trade_invoices',receipt_id:'portfolio_receipts',linked_receipt_id:'portfolio_receipts',settlement_id:'portfolio_settlements',account_id:'accounts',parent_id:'accounts',party_account_id:'accounts',offset_account_id:'accounts',vat_account_id:'accounts',withholding_account_id:'accounts',bank_account_id:'accounts',result_account_id:'accounts'};
 const contexts={company:'companies',issuer:'companies',exercise:'accounting_exercises',source:'accounting_exercises',affected_exercises:'accounting_exercises',account:'accounts',result_account:'accounts',entries:'journal_entries',cancel_entries:'journal_entries',cancelled_entries:'journal_entries',lines:'journal_lines',journal:'journal_lines',existing_invoice:'trade_invoices',receipts:'portfolio_receipts'};
 function remapJson(value,maps,context=''){
  if(Array.isArray(value))return value.map(item=>remapJson(item,maps,context));
  if(value===null||typeof value!=='object')return value;
  return Object.fromEntries(Object.entries(value).map(([key,item])=>{
-  const table=jsonIds[key]||(key==='id'?contexts[context]||context:null);
+  const salesContext=context==='sales_delivery_notes'||context==='sales_delivery_note_lines'||context==='sales_tickets'||context==='sales_ticket_lines'||context==='sales_quotes'||context==='sales_quote_lines';
+  const table=(salesContext?({customer_account_id:'accounts',item_id:'purchase_items',ticket_id:'sales_tickets',note_id:'sales_delivery_notes',...(context==='sales_ticket_lines'?{document_id:'sales_tickets'}:context==='sales_quote_lines'?{document_id:'sales_quotes'}:{})})[key]:null)||jsonIds[key]||(key==='id'?contexts[context]||context:null);
   if(table&&Object.hasOwn(maps,table)&&item!=null&&item!=='')return [key,maps[table].get(Number(item))??null];
   if(key==='logo_url'&&typeof item==='string')return [key,item.replace(/\/companies\/(\d+)\/logo/g,(_,old)=>'/companies/'+(maps.companies.get(Number(old))||old)+'/logo')];
-  return [key,remapJson(item,maps,contexts[key]||key)];
+  return [key,remapJson(item,maps,context==='sales_delivery_notes'&&key==='lines'?'sales_delivery_note_lines':context==='sales_tickets'&&key==='lines'?'sales_ticket_lines':context==='sales_quotes'&&key==='lines'?'sales_quote_lines':context==='sales_quotes'&&key==='issuer_snapshot'?'company':context==='sales_tickets'&&key==='delivery_note'?'sales_delivery_notes':context==='sales_delivery_notes'&&key==='tickets'?'sales_tickets':contexts[key]||key)];
  }));
 }

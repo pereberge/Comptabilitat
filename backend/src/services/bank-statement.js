@@ -88,7 +88,8 @@ export function parseBankPages(pages) {
     const amountHeader=header(['IMPORTE','IMPORT']),balanceHeader=header(['SALDO']),debitHeader=header(['DEBE','CARGO','CARGOS']),creditHeader=header(['HABER','ABONO','ABONOS']);
     const valueHeader=header(['FVALOR','FECHAVALOR','DATAVALOR']);
     const extraHeader=header(['MESDADES','MASDATOS']);
-    const conceptLeft=Math.max(conceptHeader?.x-5,valueHeader?valueHeader.x+(valueHeader.width||0)+5:0);
+    // A centered concept heading does not mark the left edge of its column.
+    const conceptLeft=valueHeader?valueHeader.x+(valueHeader.width||0)+5:conceptHeader?.x-5;
     if(!dateHeader || !conceptHeader || !balanceHeader || (!amountHeader&&(!debitHeader||!creditHeader)))invalid('UNSUPPORTED_PDF');
     metadata.push(items.filter(item=>item.y>dateHeader.y+4).map(item=>item.text).join(' '));
     // Header fields are separate PDF text items and may follow all the table rows in extraction order.

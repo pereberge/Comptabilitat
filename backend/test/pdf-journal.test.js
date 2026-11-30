@@ -18,6 +18,31 @@ test('journal adapter verifies report carries and an opening entry continuing on
   const broken=journalPages(undefined,{split:true});broken[1].items.find(item=>item.y===695&&item.x===480).text='101,00';
   assert.throws(()=>parseJournalPages(broken),/CARRY_MISMATCH/);
 });
+
+test('journal adapter preserves blank source concepts with a numbered entry description',()=>{
+ const pages=journalPages();
+ pages[0].items=pages[0].items.filter(item=>!(item.x===322&&[620,600].includes(item.y)));
+ const result=parseJournalPages(pages),entry=result.entries.find(row=>row.number===4);
+ assert.equal(entry.description,'Asiento 4');assert.equal(entry.entry_type,'normal');
+ assert.deepEqual(entry.lines.map(line=>line.description),['','']);
+ assert.equal(entry.debit,'-1.50');assert.equal(entry.credit,'-1.50');
+ assert.equal(result.totals.debit,'197.00');assert.equal(result.totals.credit,'197.00');
+});
+
+test('journal adapter preserves a single zero-amount regularization line without inventing a counterpart',()=>{
+ const pages=journalPages();
+ pages[0].items=pages[0].items.filter(item=>item.y!==540);
+ for(const item of pages[0].items.filter(item=>item.y===560)){
+  if(item.x===123)item.text='12900000';
+  if(item.x===322)item.text='ASIENTO DE REGULARIZACIÓN';
+ }
+ const result=parseJournalPages(pages),entry=result.entries.find(entry=>entry.number===50);
+ assert.equal(entry.entry_type,'regularization');assert.equal(entry.lines.length,1);
+ assert.equal(entry.lines[0].code,'12900000');assert.equal(entry.lines[0].debit,'0.00');assert.equal(entry.lines[0].credit,'0.00');
+ assert.equal(result.totals.lines,7);assert.equal(result.totals.debit,'197.00');assert.equal(result.totals.credit,'197.00');
+ const missing=journalPages();missing[0].items=missing[0].items.filter(item=>![560,540].includes(item.y));
+ assert.throws(()=>parseJournalPages(missing),/ORPHAN_TOTAL/);
+});
 test('journal adapter rejects missing rows, incomplete totals, unbalanced and ambiguous columns',()=>{
   for(const [change,code] of [
     [pages=>{pages[0].items.find(item=>item.y===42&&item.x===480).text='198,00';},'REPORT_TOTAL_MISMATCH'],
